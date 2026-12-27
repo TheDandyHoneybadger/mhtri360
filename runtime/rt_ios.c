@@ -193,6 +193,7 @@ static int kind_of(int32_t fd) { return fd >= 0 && fd < HANDLES ? handles[fd].ki
 
 /* ---- the NAND: a folder on the host ---- */
 /* The host's path for a NAND path in guest memory; 0 when it isn't a plain absolute path */
+static char nand[320]; /* the folder that stands for the console's NAND */
 static int nand_path(uint32_t p, char *out, size_t room)
 {
     char s[65];
@@ -201,22 +202,35 @@ static int nand_path(uint32_t p, char *out, size_t room)
     s[i] = 0;
     if (s[0] != '/' || strstr(s, "..") || strpbrk(s, "\\:")) return 0;
     if (i > 1 && s[i - 1] == '/') s[i - 1] = 0;
-    return snprintf(out, room, "%s/nand%s", root, s) < (int)room;
+    return snprintf(out, room, "%s%s", nand, s) < (int)room;
 }
 static int is_dir(const char *p) { struct stat s; return !stat(p, &s) && S_ISDIR(s.st_mode); }
 static int exists(const char *p) { struct stat s; return !stat(p, &s); }
 
 static void make_dir(const char *p) { if (!exists(p)) mkdir(p, 0777); }
 
-void rt_nand_init(void)
+static void make_nand(void)
 {
     static const char *const dirs[] = {"", "/tmp", "/shared2", "/title"};
     char p[400];
-    for (unsigned i = 0; i < 4; i++) { snprintf(p, sizeof p, "%s/nand%s", root, dirs[i]); make_dir(p); }
     uint64_t t = title_id();
-    snprintf(p, sizeof p, "%s/nand/title/%08x", root, (unsigned)(t >> 32)); make_dir(p);
-    snprintf(p, sizeof p, "%s/nand/title/%08x/%08x", root, (unsigned)(t >> 32), (unsigned)t); make_dir(p);
-    snprintf(p, sizeof p, "%s/nand/title/%08x/%08x/data", root, (unsigned)(t >> 32), (unsigned)t); make_dir(p);
+    for (unsigned i = 0; i < 4; i++) { snprintf(p, sizeof p, "%s%s", nand, dirs[i]); make_dir(p); }
+    snprintf(p, sizeof p, "%s/title/%08x", nand, (unsigned)(t >> 32)); make_dir(p);
+    snprintf(p, sizeof p, "%s/title/%08x/%08x", nand, (unsigned)(t >> 32), (unsigned)t); make_dir(p);
+    snprintf(p, sizeof p, "%s/title/%08x/%08x/data", nand, (unsigned)(t >> 32), (unsigned)t); make_dir(p);
+}
+void rt_nand_init(void)
+{
+    snprintf(nand, sizeof nand, "%s/nand", root);
+    make_nand();
+#ifdef MHTRI360_XENON
+    char p[400];
+    snprintf(p, sizeof p, "%s/tmp", nand);
+    if (exists(p)) return;
+    rt_log("[ios] can't write beside the .xex, as in Xenia: saves go to cache:\\nand\n");
+    snprintf(nand, sizeof nand, "cache:/nand");
+    make_nand();
+#endif
 }
 
 static int32_t fs_ioctl(uint32_t cmd, uint32_t in, uint32_t out)

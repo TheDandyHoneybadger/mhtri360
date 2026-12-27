@@ -19,7 +19,11 @@ set_target_properties(mhtri360 PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
 # The guest's arithmetic is written out as it was: no fusing of what the game kept apart
 target_compile_options(mhtri360 PRIVATE -ffp-contract=off -Wall -Wno-unused-label)
 if(XSDK)
+	get_filename_component(XSDK_SOURCE "${CMAKE_TOOLCHAIN_FILE}" DIRECTORY)
+	set(XSDK_SOURCE "${XSDK_SOURCE}/../src")
 	target_sources(mhtri360 PRIVATE runtime/gpu_xenos.c)
+	target_compile_definitions(mhtri360 PRIVATE MHTRI360_XENON) # the toolchain has no macro of its own for the console
+	target_include_directories(mhtri360 PRIVATE "${CMAKE_CURRENT_LIST_DIR}/runtime" "${XSDK_SOURCE}") # gpu_private.h: the kernel's swap
 	xsdk_add_xex(mhtri360 NAME "mhtri360")
 else()
 	find_package(Threads REQUIRED)

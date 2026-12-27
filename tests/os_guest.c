@@ -38,6 +38,12 @@ IOS(WPADSetDataFormat, s32 chan, u32 format)
 STUB void WPADSetAutoSamplingBuf(s32 chan, void *b, u32 n) { __asm__ volatile("" : : "r"(chan), "r"(b), "r"(n) : "memory"); }
 IOS(WPADGetLatestIndexInBuf, s32 chan)
 
+STUB void LCEnable(void) { __asm__ volatile("" : : : "memory"); }
+STUB void LCDisable(void) { __asm__ volatile("" : : : "memory"); }
+STUB void LCStoreBlocks(void *to, void *from, u32 n) { __asm__ volatile("" : : "r"(to), "r"(from), "r"(n) : "memory"); }
+STUB void LCLoadBlocks(void *to, void *from, u32 n) { __asm__ volatile("" : : "r"(to), "r"(from), "r"(n) : "memory"); }
+static u32 hid2(void) { u32 v; __asm__ volatile("mfspr %0,920" : "=r"(v)); return v; }
+
 static void say(const char *s) { u32 n = 0; while (s[n]) n++; __write_console(1, s, &n, 0); }
 static void say_num(const char *s, u32 v)
 {
@@ -239,6 +245,17 @@ void guest_main(void)
     for (u32 n = samples; samples < n + 25;) wait_for(8);
     say(samples_[WPADGetLatestIndexInBuf(0)][0x28] == 2 && samples_[9][0x28] == 2 && !samples_[9][0x29] ? "samples\n" : "no samples\n");
     set_msr(k);
+
+    LCEnable();                       /* the movie decoder's checks and its way out of the locked cache */
+    u32 on = hid2() & 0x10000000;
+    volatile u32 *lc = (volatile u32 *)0xE0000000;
+    for (int i = 0; i < 1024; i++) lc[i] = (u32)i * 0x01010101;
+    LCStoreBlocks(buf, (void *)0xE0000000, 0);
+    LCLoadBlocks((void *)0xE0002000, buf + 32, 2);
+    u32 same = lc[0x800] == 8 * 0x01010101 && lc[0x80F] == 23 * 0x01010101 && !lc[0x810];
+    for (int i = 0; i < 1024; i++) same &= ((u32 *)buf)[i] == (u32)i * 0x01010101;
+    LCDisable();
+    say(on && same && !(hid2() & 0x10000000) ? "locked cache\n" : "no locked cache\n");
 
     s32 di = IOS_Open("/dev/di", 0);
     u32 cmd[8] = {0x71000000, 0x20, 0, 0}, sum = 0;

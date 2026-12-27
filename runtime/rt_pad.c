@@ -3,7 +3,7 @@
  * Buttons go by position: the pad's A is where the Classic Controller has B. */
 #include "rt_sys.h"
 #include <stdlib.h>
-#ifdef __xenon__
+#ifdef MHTRI360_XENON
 #include <xsdk/kernel.h>
 #endif
 
@@ -25,7 +25,7 @@ static void read_pad(void)
 {
     uint32_t b = 0, lt = 0, rt = 0;
     int stick[4] = {0};
-#ifdef __xenon__
+#ifdef MHTRI360_XENON
     INPUT_STATE s;
     static uint64_t absent;
     static const struct { uint16_t from, to; } map[] = {{1, CL_UP}, {2, CL_DOWN}, {4, CL_LEFT}, {8, CL_RIGHT}, {0x10, CL_PLUS}, {0x20, CL_MINUS},
@@ -169,7 +169,7 @@ void hle_WPADControlMotor(Ctx *c)
     int on = c->r[4] != 0;
     if (status(c->r[3]) || (on && pad.motor_off) || on == pad.motor) return;
     pad.motor = on;
-#ifdef __xenon__
+#ifdef MHTRI360_XENON
     const INPUT_VIBRATION v = {on ? 40000 : 0, on ? 30000 : 0};
     XamInputSetState(0, 0, &v);
 #endif

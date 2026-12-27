@@ -6,7 +6,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <time.h>
-#ifdef __xenon__
+#ifdef MHTRI360_XENON
 #include <xsdk/thread.h>
 #endif
 
@@ -784,7 +784,7 @@ static void *renderer(void *arg)
     uint32_t rd = 0, have = 0, room = 1u << 22;
     uint8_t *data = malloc(room);
     (void)arg;
-#ifdef __xenon__
+#ifdef MHTRI360_XENON
     (void)xsdk_thread_move(2);               /* the game's code runs on the first core */
 #endif
     vertex_data = malloc(MAX_WORDS * 4);

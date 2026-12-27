@@ -79,6 +79,9 @@ O console é acessado pelo [xsdk](https://github.com/xenosworks/xsdk). O port de
 ([Matherzinho/NSMBW---Xbox-360-Port](https://github.com/Matherzinho/NSMBW---Xbox-360-Port)) serviu de referência sobre a
 GPU do console; nenhum código dele está aqui.
 
+No Xenia Canary, abra o `mhtri360.xex` normalmente. Ele não emula o controlador de vídeo nem deixa gravar na pasta do
+jogo, então lá as imagens passam pelo kernel e os saves ficam em `cache:\nand`. O log fica na pasta `cache` do Xenia.
+
 ## Limites conhecidos
 
 - `fres`, `frsqrte` e as versões *paired* dão o valor exato, não a estimativa de 12 bits do Wii.

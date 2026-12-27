@@ -1,6 +1,7 @@
 /* The console's GPU, through xsdk. The target is in eDRAM; the picture and the game's copies of its frame buffer are
  * resolves from it. Shaders are compiled here, on the console, as the game first needs them. */
 #include "gx.h"
+#include "gpu_private.h" /* xsdk's own: xsdk_gpu_swap */
 #include <stdlib.h>
 #include <xsdk/gpu.h>
 #include <xsdk/present.h>
@@ -28,6 +29,19 @@ static struct { uint32_t page, pages, fence; } pending[PENDING];
 static uint32_t pending_head, pending_tail, unfenced;   /* those from unfenced on wait for the next fence */
 static uint32_t block, block_at, block_fence[BLOCKS];
 static int fresh = 1;                                   /* after a resolve every state is to be set again */
+
+/* Where the display's registers aren't there, as in Xenia, pictures are shown by the kernel's swap alone */
+enum { FRONTS = 3 };
+static volatile uint32_t *fronts[FRONTS];
+static uint32_t front_fence[FRONTS], front_at;
+static int open_fronts(void)
+{
+    for (int i = 0; i < FRONTS; i++) {
+        if (!(fronts[i] = xsdk_gpu_alloc(xsdk_gpu_resolve_bytes(GPU_WIDTH, GPU_HEIGHT)))) return 0;
+        front_fence[i] = xsdk_gpu_fence();
+    }
+    return 1;
+}
 
 static void release_done(int wait)
 {
@@ -68,7 +82,12 @@ int gpu_init(void)
     if (s < 0) { rt_log("[gpu] can't open the GPU: %08X\n", (unsigned)s); return 0; }
     xsdk_gpu_set_wait_spin(200);
     s = xsdk_present_open(XSDK_DISPLAY_720P, 3, 1, &w, &h);
-    if (s < 0) { rt_log("[gpu] can't open the display: %08X\n", (unsigned)s); return 0; }
+    if (s < 0) {
+        rt_log("[gpu] can't open the display: %08X; an emulator? Pictures go through the kernel\n", (unsigned)s);
+        if (!open_fronts()) { rt_log("[gpu] no memory for the pictures\n"); return 0; }
+        w = GPU_WIDTH;
+        h = GPU_HEIGHT;
+    }
     ring = xsdk_gpu_alloc(BLOCKS * (uint32_t)BLOCK_BYTES);
     while (!(pool = xsdk_gpu_alloc(pool_pages * 4096u)) && pool_pages > 4096) pool_pages -= 2048; /* it has to be in one piece */
     if (!pool || !ring) { rt_log("[gpu] no memory for textures and vertices\n"); return 0; }
@@ -307,13 +326,21 @@ void gpu_copy(GpuTexture *to, int x, int y, int width, int height)
 
 void gpu_present(uint32_t clear_argb, float clear_depth, int clear_color, int clear_z)
 {
-    uint32_t address;
+    uint32_t address, n = front_at % FRONTS;
     if (fresh) xsdk_gpu_set_target_at(GPU_WIDTH, GPU_ROWS, 0, xsdk_gpu_target_tiles(GPU_WIDTH, GPU_ROWS));
-    if (xsdk_present_begin(&address, 1000) < 0) { rt_log("[gpu] no buffer to show a picture in\n"); return; }
+    if (fronts[0]) {
+        (void)xsdk_gpu_wait(front_fence[n], 1000);
+        address = xsdk_gpu_address(fronts[n]);
+    } else if (xsdk_present_begin(&address, 1000) < 0) { rt_log("[gpu] no buffer to show a picture in\n"); return; }
     xsdk_gpu_set_depth_clear(clear_depth, 0);
     xsdk_gpu_set_resolve_clears(clear_color, clear_z);
     xsdk_gpu_resolve(address, GPU_WIDTH, GPU_HEIGHT, clear_argb);
-    xsdk_present_end();
+    if (fronts[0]) {
+        GpuSurface shown;
+        (void)xsdk_gpu_swap(fronts[n], GPU_WIDTH, GPU_HEIGHT, &shown);
+        front_fence[n] = xsdk_gpu_fence();
+        front_at++;
+    } else xsdk_present_end();
     mark();
     release_done(0);
     fresh = 1;

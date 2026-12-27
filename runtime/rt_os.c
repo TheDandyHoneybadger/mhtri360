@@ -241,14 +241,27 @@ NOTHING(__OSLoadFPUContext) NOTHING(__OSSaveFPUContext) NOTHING(OSSaveFPUContext
 NOTHING(BATConfig) NOTHING(__OSInitMemoryProtection) NOTHING(__OSRestoreCodeExecOnMEM1) NOTHING(__OSCacheInit)
 NOTHING(DCEnable) NOTHING(DCInvalidateRange) NOTHING(DCFlushRange) NOTHING(DCStoreRange) NOTHING(DCFlushRangeNoSync)
 NOTHING(DCStoreRangeNoSync) NOTHING(ICInvalidateRange) NOTHING(ICFlashInvalidate) NOTHING(ICEnable)
-NOTHING(__LCEnable) NOTHING(LCEnable) NOTHING(LCDisable) NOTHING(LCQueueWait) ZERO(LCQueueLength)
+NOTHING(LCQueueWait) ZERO(LCQueueLength)
 NOTHING(__AIClockInit) NOTHING(__AI_SRC_INIT) NOTHING(__OSInitAudioSystem) NOTHING(__OSStopAudioSystem)
 void hle___VISendI2CData(Ctx *c) { c->r[3] = 1; }
 void hle_PPCHalt(Ctx *c) { rt_fault(c, "the game halted", c->lr); }
 
+/* HID2's bits say that the locked cache is on: the movie decoder refuses to work without them */
+void hle___LCEnable(Ctx *c)
+{
+    uint8_t *p = rt_cache_ptr(0xE0000000u, 0x4000);
+    rt_mtspr(c, 920, rt_mfspr(c, 920) | 0x100F0000u);
+    if (p) memset(p, 0, 0x4000);
+}
+void hle_LCEnable(Ctx *c) { hle___LCEnable(c); }
+void hle_LCDisable(Ctx *c) { rt_mtspr(c, 920, rt_mfspr(c, 920) & ~0x10000000u); }
+
+static uint8_t *block_ptr(uint32_t a, uint32_t n) { return rt_range(a, n) ? rt_ptr(a) : rt_cache_ptr(a, n); }
 static void copy_blocks(Ctx *c) /* (to, from, 32-byte blocks; 0 is 128) */
 {
     uint32_t n = c->r[5] ? c->r[5] * 32 : 4096;
+    uint8_t *to = block_ptr(c->r[3], n), *from = block_ptr(c->r[4], n);
+    if (to && from) { memmove(to, from, n); return; }
     for (uint32_t i = 0; i < n; i += 4) rt_w32(c->r[3] + i, rt_r32(c->r[4] + i));
 }
 void hle_LCLoadBlocks(Ctx *c) { copy_blocks(c); }
@@ -283,7 +296,7 @@ void hle_RSONotifyModuleLoaded(Ctx *c) { rt_module_loaded(c->r[3]); }
 /* ---- start-up ---- */
 static _Noreturn void quit(void)
 {
-#ifndef __xenon__
+#ifndef MHTRI360_XENON
     fflush(NULL);
     _Exit(0); /* the renderer is still drawing: nothing may be taken down under it */
 #endif

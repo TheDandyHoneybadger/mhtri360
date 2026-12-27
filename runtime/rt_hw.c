@@ -136,10 +136,10 @@ int rt_ai_due(void)
     return 1;
 }
 
-static uint8_t *cache_ptr(uint32_t addr, int size)
+uint8_t *rt_cache_ptr(uint32_t addr, uint32_t size)
 {
     uint32_t off = addr - 0xE0000000u;
-    return off <= sizeof locked_cache - (uint32_t)size ? locked_cache + off : NULL;
+    return size <= sizeof locked_cache && off <= sizeof locked_cache - size ? locked_cache + off : NULL;
 }
 
 static int bank_of(uint32_t addr, int write)
@@ -160,7 +160,7 @@ static int bank_of(uint32_t addr, int write)
 
 uint64_t rt_io_read(uint32_t addr, int size)
 {
-    uint8_t *p = cache_ptr(addr, size);
+    uint8_t *p = rt_cache_ptr(addr, (uint32_t)size);
     uint64_t v = 0;
     if (p) {
         while (size--) v = v << 8 | *p++;
@@ -195,7 +195,7 @@ uint64_t rt_io_read(uint32_t addr, int size)
 void rt_io_write(uint32_t addr, uint64_t v, int size)
 {
     if (addr - 0xCC008000u < 0x20) { gx_write(v, size); return; } /* the graphics FIFO */
-    uint8_t *p = cache_ptr(addr, size);
+    uint8_t *p = rt_cache_ptr(addr, (uint32_t)size);
     if (p) {
         while (size--) { p[size] = (uint8_t)v; v >>= 8; }
         return;

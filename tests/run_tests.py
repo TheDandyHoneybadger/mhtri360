@@ -361,6 +361,7 @@ no pad 1
 pad 0
 kind 2
 samples
+locked cache
 read 1
 arg 42
 sum {sum}

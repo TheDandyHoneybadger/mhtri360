@@ -13,6 +13,7 @@ int rt_vi_due(void);           /* a retrace has begun and the game wants its int
 int rt_token_due(void);        /* the GPU reached a token the game wants to hear of; its register has it */
 int rt_ai_due(void);           /* the audio output wants its next buffer */
 int rt_dsp_due(void);          /* the DSP has sent a mail with an interrupt */
+uint8_t *rt_cache_ptr(uint32_t addr, uint32_t size); /* in the locked cache, or NULL */
 extern uint32_t rt_retraces;
 
 /* rt_os.c */
