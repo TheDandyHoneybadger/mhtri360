@@ -1,4 +1,4 @@
-/* The Xbox 360 pad's buttons, drawn here so that no picture has to come with the program. */
+/* The Xbox 360 pad's buttons, drawn here so that no picture has to come with the program. They look like gow360's. */
 #include "gx.h"
 
 enum { SIDE = 64 };
@@ -13,27 +13,64 @@ static float distance(float x, float y, const Line *l)
 static float covered(float d) { return d < -.5f ? 1 : d > .5f ? 0 : .5f - d; } /* d: from the edge, in texels */
 static float mix(float a, float b, float t) { return a + (b - a) * t; }
 
+/* How far the strokes of a letter are; its lines are pairs of numbers, and a -1 lifts the pen */
+static float letter(const float *p, float x, float y)
+{
+    float d = 99;
+    for (; p[0] || p[1]; p += 2) {
+        if (p[0] < 0 || p[2] < 0 || (!p[2] && !p[3])) continue;
+        d = fminf(d, distance(x, y, &(Line){p[0], p[1], p[2], p[3]}));
+    }
+    return d;
+}
+
+#define UP -1, -1
+#define SMALL_B 34, 22.5f, 34, 10, 38, 10, 40, 11, 40.5f, 13, 40, 15.5f, 38, 16, 34, 16, UP, 38, 16, 40.5f, 17.5f, 41, 19.5f, 40.5f, 21.5f, 38, 22.5f, 34, 22.5f
+static const float letters[ICON_COUNT][64] = {
+    [ICON_A] = {21.5f, 45, 32, 19, 42.5f, 45, UP, 25.5f, 36, 38.5f, 36},
+    [ICON_B] = {24, 45, 24, 19, 34, 19, 37.5f, 20.5f, 39, 24, 38, 28.5f, 34, 31, 24, 31, UP, 34, 31, 38, 33, 40, 38, 38.5f, 42.5f, 35, 45, 24, 45},
+    [ICON_X] = {22, 19, 42, 45, UP, 42, 19, 22, 45},
+    [ICON_Y] = {21.5f, 19, 32, 32, 42.5f, 19, UP, 32, 32, 32, 45},
+    [ICON_LB] = {22, 10, 22, 22.5f, 29, 22.5f, UP, SMALL_B},
+    [ICON_RB] = {22, 22.5f, 22, 10, 26, 10, 28.5f, 11, 29.5f, 13, 28.5f, 15, 26, 16.5f, 22, 16.5f, UP, 26, 16.5f, 29.5f, 22.5f, UP, SMALL_B},
+};
+
+static void round_button(uint8_t t[SIDE][SIDE][4], const float *lines, const uint8_t color[3])
+{
+    for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) {
+        float fx = (float)x + .5f, fy = (float)y + .5f, r = hypotf(fx - 32, fy - 32);
+        float ink = covered(letter(lines, fx, fy) - 3), shade = .52f * covered((letter(lines, fx - 1.5f, fy - 1.5f) - 3) * .7f);
+        float light = 1.1f - .37f * fy / SIDE, a = (fx - 22) / 18, b = (fy - 18) / 11.5f, shine = fmaxf(0, 1 - a * a - b * b) * 95;
+        float rim = covered(r - 24);         /* a dark edge around the colour */
+        for (int k = 0; k < 3; k++) {
+            float v = fminf(color[k] * light + shine, 255) * (1 - shade);
+            t[y][x][k] = (uint8_t)(mix(mix(20, v, rim), 255, ink) + .5f);
+        }
+        t[y][x][3] = (uint8_t)(covered(r - 26) * 255 + .5f);
+    }
+}
+static void shoulder(uint8_t t[SIDE][SIDE][4], const float *lines) /* the top half of t */
+{
+    for (int y = 0; y < SIDE / 2; y++) for (int x = 0; x < SIDE; x++) {
+        float fx = (float)x + .5f, fy = (float)y + .5f, dx = fmaxf(fabsf(fx - 32) - 18, 0), dy = fmaxf(fabsf(fy - 16.2f) - .5f, 0);
+        float r = hypotf(dx, dy) - 10.7f, ink = covered(letter(lines, fx, fy) - 1.35f), rim = covered(r + 1.2f);
+        for (int k = 0; k < 3; k++) {
+            float inside = 88 - 2.05f * fy + (k == 2 ? 4 : 0);
+            t[y][x][k] = (uint8_t)(mix(mix(inside + (fy < 12 ? 70 : 20), inside, rim), 255, ink) + .5f);
+        }
+        t[y][x][3] = (uint8_t)(covered(r) * 255 + .5f);
+    }
+}
+
 GpuTexture *gx_icon(int icon)
 {
     static GpuTexture *made[ICON_COUNT];
-    static const struct { float color[3]; int lines; Line line[3]; } icons[ICON_COUNT] = {
-        [ICON_A] = {{.30f, .72f, .16f}, 3, {{21, 45, 32, 18}, {32, 18, 43, 45}, {25.5f, 36, 38.5f, 36}}},
-    };
+    static const uint8_t colors[][3] = {[ICON_A] = {76, 170, 40}, [ICON_B] = {214, 40, 34}, [ICON_X] = {36, 104, 222}, [ICON_Y] = {236, 178, 22}};
     static uint8_t t[SIDE][SIDE][4];
     if (icon <= 0 || icon >= ICON_COUNT) return NULL;
     if (made[icon]) return made[icon];
-    for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) {
-        float fx = (float)x + .5f, fy = (float)y + .5f, r = hypotf(fx - 32, fy - 32), letter = 99;
-        for (int i = 0; i < icons[icon].lines; i++) letter = fminf(letter, distance(fx, fy, &icons[icon].line[i]));
-        float rim = covered(r - 26.5f), ink = covered(letter - 3), light = 1.25f - .6f * fy / SIDE; /* lit from above */
-        float shine = covered((hypotf((fx - 32) / 1.5f, fy - 17) - 12)) * .22f;
-        for (int k = 0; k < 3; k++) {
-            float v = mix(fminf(icons[icon].color[k] * light, 1), 1, shine);
-            v = mix(.10f, v, rim);           /* a dark edge around the colour */
-            t[y][x][k] = (uint8_t)(mix(v, 1, ink) * 255 + .5f);
-        }
-        t[y][x][3] = (uint8_t)(covered(r - 30) * 255 + .5f);
-    }
-    if ((made[icon] = gpu_texture(GPU_RGBA8, SIDE, SIDE, 1))) gpu_texture_level(made[icon], 0, t, SIDE * 4, sizeof t);
+    uint32_t rows = icon < ICON_LB ? SIDE : SIDE / 2;
+    if (icon < ICON_LB) round_button(t, letters[icon], colors[icon]); else shoulder(t, letters[icon]);
+    if ((made[icon] = gpu_texture(GPU_RGBA8, SIDE, rows, 1))) gpu_texture_level(made[icon], 0, t, SIDE * 4, rows * SIDE * 4);
     return made[icon];
 }
