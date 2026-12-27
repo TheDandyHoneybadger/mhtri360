@@ -206,7 +206,7 @@ static int nand_path(uint32_t p, char *out, size_t room)
 static int is_dir(const char *p) { struct stat s; return !stat(p, &s) && S_ISDIR(s.st_mode); }
 static int exists(const char *p) { struct stat s; return !stat(p, &s); }
 
-static void make_nand(void)
+void rt_nand_init(void)
 {
     static const char *const dirs[] = {"", "/tmp", "/shared2", "/title"};
     char p[400];
@@ -327,7 +327,7 @@ static int32_t di_ioctl(uint32_t cmd, uint32_t in, uint32_t out, uint32_t out_si
     case 0x88: if (out_size >= 4) rt_w32(out, 2); return 1;       /* a disc is in */
     case 0x7A: if (out_size >= 4) rt_w32(out, 0); return 1;       /* cover register: closed */
     case 0x95: case 0x96: case 0xE0: if (out_size >= 4) rt_w32(out, 0); return 1;
-    case 0x79: case 0x86: case 0x87: case 0x89: case 0x8A: case 0x8E: case 0xAB: case 0xDD: case 0xE3: case 0xE4: return 1;
+    case 0x79: case 0x7E: case 0x8C: case 0x86: case 0x87: case 0x89: case 0x8A: case 0x8E: case 0xAB: case 0xDD: case 0xE3: case 0xE4: return 1;
     default: rt_log("[ios] /dev/di: command %02X isn't implemented\n", cmd); return 2;
     }
 }
@@ -416,6 +416,7 @@ static int32_t do_ioctlv(int32_t fd, uint32_t cmd, uint32_t in, uint32_t out, ui
 {
     switch (kind_of(fd)) {
     case DI:
+        if (cmd >= 0x90 && cmd <= 0x94) return 1; /* other ways to open it, for a disc put in later */
         if (cmd != 0x8B) break;
         /* opens the partition: gives its TMD and an error block */
         if (out && tmd_size && VEC(in)) to_guest(VEC(in), tmd, tmd_size < rt_r32(vec + 8 * in + 4) ? tmd_size : rt_r32(vec + 8 * in + 4));
@@ -454,6 +455,3 @@ void hle_IOS_IoctlAsync(Ctx *c)
     R(3) = 0;
 }
 void hle_IOS_IoctlvReboot(Ctx *c) { rt_fault(c, "the game asked to start another title", R(4)); }
-void hle_IPCInit(Ctx *c) { (void)c; make_nand(); }
-void hle_IPCReInit(Ctx *c) { (void)c; }
-void hle_IPCCltInit(Ctx *c) { make_nand(); R(3) = 0; }

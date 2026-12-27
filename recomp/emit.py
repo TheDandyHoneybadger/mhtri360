@@ -62,6 +62,14 @@ ARITH = {
     202: "rt_adc(c, {a}, 0, c->ca)", 234: "rt_adc(c, {a}, 0xFFFFFFFFu, c->ca)",
     200: "rt_adc(c, ~{a}, 0, c->ca)", 232: "rt_adc(c, ~{a}, 0xFFFFFFFFu, c->ca)",
 }
+OVERFLOW = {
+    **{x: "rt_add_overflows({a}, {b}, v)" for x in (266, 10, 138)},
+    **{x: "rt_add_overflows(~{a}, {b}, v)" for x in (40, 8, 136)},
+    202: "rt_add_overflows({a}, 0, v)", 234: "rt_add_overflows({a}, ~0u, v)",
+    200: "rt_add_overflows(~{a}, 0, v)", 232: "rt_add_overflows(~{a}, ~0u, v)", 104: "a == 0x80000000u",
+    235: "(int64_t)(int32_t){a} * (int32_t){b} != (int32_t)v", 459: "!b",
+    491: "!b || (a == 0x80000000u && b == ~0u)",
+}
 LOGIC = {
     28: "{s} & {b}", 60: "{s} & ~{b}", 444: "{s} | {b}", 412: "{s} | ~{b}", 316: "{s} ^ {b}",
     124: "~({s} | {b})", 476: "~({s} & {b})", 284: "~({s} ^ {b})",
@@ -155,8 +163,21 @@ def op31(w: int) -> str | None:
         return f"rt_lswi(c, {d}, {r(a) if a else '0'}, {b or 32});"
     if x10 == 725:
         return f"rt_stswi(c, {d}, {r(a) if a else '0'}, {b or 32});"
-    if x9 in ARITH and x10 == x9:  # the forms that record overflow (OE) aren't translated
-        return rc0(w, f"{r(d)} = {ARITH[x9].format(a=r(a), b=r(b))};", d)
+    if x9 in ARITH:
+        v = ARITH[x9].format(a=r(a), b=r(b))
+        if x10 == x9:
+            return rc0(w, f"{r(d)} = {v};", d)
+        if x9 in OVERFLOW:  # the form that records overflow; the carry it adds is read before v changes it
+            o = OVERFLOW[x9].format(a="a", b="b")
+            s = f"{{ uint32_t a = {r(a)}, b = {r(b)}, k = c->ca, v = {ARITH[x9].format(a='a', b='b')}; (void)b; (void)k; "
+            return s + f"{r(d)} = v; rt_overflow(c, {o});{f' rt_cr0(c, {r(d)});' if w & 1 else ''} }}"
+    if x10 in (595, 659):  # segment registers: nothing translates addresses here
+        return f"{r(d)} = 0;"
+    if x10 in (210, 242, 306, 566):
+        return "/* address translation */"
+    if x10 in (533, 661):
+        f = "lswi" if x10 == 533 else "stswi"
+        return f"rt_{f}(c, {d}, {ea}, c->xer_count);"
     return None
 
 
@@ -175,13 +196,18 @@ def psq(w: int, indexed: bool) -> str:
     return f"{{ uint32_t ea = {ea}; rt_psq_{'st' if store else 'l'}(c, {t}, ea, {one}, {i});{u} }}"
 
 
+def recorded(s: str | None) -> str | None:
+    """The form with a dot: FPSCR's summary goes to CR1."""
+    return s and f"{s} c->cr[1] = c->fpscr >> 28;"
+
+
 def paired(w: int) -> str | None:
     d, a, b, k = (bits(w, i, i + 4) for i in (6, 11, 16, 21))
     x10, x5 = bits(w, 21, 30), w >> 1 & 31
     if bits(w, 25, 30) in (6, 7, 38, 39):
         return psq(w, True)
     if w & 1:
-        return None
+        return recorded(paired(w & ~1))
     if x10 in PS10:
         return f"rt_ps_{PS10[x10]}(c, {d}, {a}, {b});"
     if x10 in (0, 32, 64, 96):
@@ -196,8 +222,8 @@ def paired(w: int) -> str | None:
 def floating(w: int) -> str | None:
     d, a, b, k = (bits(w, i, i + 4) for i in (6, 11, 16, 21))
     x10, x5, single = bits(w, 21, 30), w >> 1 & 31, w >> 26 == 59
-    if w & 1:  # recording FPSCR's summary in CR1 isn't translated
-        return None
+    if w & 1:
+        return recorded(floating(w & ~1))
     if x5 in A5:
         return f"rt_f{A5[x5]}{'s' if single else ''}(c, {d}, {a}, {b}, {k});"
     if single:
@@ -211,6 +237,8 @@ def floating(w: int) -> str | None:
         12: f"rt_frsp(c, {d}, {b});", 14: f"rt_fctiw(c, {d}, {b}, 0);", 15: f"rt_fctiw(c, {d}, {b}, 1);",
         40: f"c->f[{d}].u = c->f[{b}].u ^ RT_SIGN;", 72: f"c->f[{d}] = c->f[{b}];",
         136: f"c->f[{d}].u = c->f[{b}].u | RT_SIGN;", 264: f"c->f[{d}].u = c->f[{b}].u & ~RT_SIGN;",
+        134: f"rt_mtfsf(c, 0x{0x80 >> (d >> 2):X}, 0x{(b >> 1) * 0x11111111:X}u);",
+        64: f"c->cr[{d >> 2}] = c->fpscr >> {28 - 4 * (a >> 2)} & 15;",
         583: f"c->f[{d}].u = 0xFFF8000000000000ull | c->fpscr;",
         711: f"rt_mtfsf(c, {bits(w, 7, 14)}, (uint32_t)c->f[{b}].u);",
         38: f"c->fpscr |= 0x{0x80000000 >> d:X}u;", 70: f"c->fpscr &= ~0x{0x80000000 >> d:X}u;",

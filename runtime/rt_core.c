@@ -54,16 +54,35 @@ void rt_call(Ctx *c, uint32_t addr)
     rt_funcs[lo].fn(c);
 }
 
+const char *rt_name(uint32_t addr)
+{
+    static char text[8][96];
+    static unsigned turn;
+    char *s = text[turn++ & 7];
+    uint32_t lo = 0, hi = rt_func_count;
+    while (lo < hi) { /* the last function that starts at or before addr */
+        uint32_t mid = (lo + hi) / 2;
+        if (rt_funcs[mid].addr <= addr) lo = mid + 1; else hi = mid;
+    }
+    if (lo) snprintf(s, sizeof text[0], "%08X %s+0x%X", addr, rt_funcs[lo - 1].name, addr - rt_funcs[lo - 1].addr);
+    else snprintf(s, sizeof text[0], "%08X", addr);
+    return s;
+}
+
+void rt_backtrace(uint32_t sp) /* each frame starts with the caller's r1, whose frame keeps the return address */
+{
+    for (int i = 0; i < 24 && rt_is_ram(sp) && sp >= 0x80000000u && !(sp & 3); i++) {
+        sp = rt_r32(sp);
+        if (sp < 0x80000000u || !rt_is_ram(sp) || (sp & 3)) break;
+        rt_log("    %s\n", rt_name(rt_r32(sp + 4)));
+    }
+}
+
 void rt_fault(Ctx *c, const char *what, uint32_t addr)
 {
     rt_log("[fault] %s: %08X (lr %08X, r1 %08X, r3 %08X)\n", what, addr, c->lr, c->r[1], c->r[3]);
-    /* the callers, by the stack's back chain: r1 points to the caller's frame, whose second word is a return address */
-    uint32_t sp = c->r[1];
-    for (int i = 0; i < 16 && rt_is_ram(sp) && sp >= 0x80000000u && !(sp & 3); i++) {
-        sp = rt_r32(sp);
-        if (!sp || !rt_is_ram(sp)) break;
-        rt_log("[fault]   called from %08X\n", rt_r32(sp + 4));
-    }
+    rt_log("    %s\n", rt_name(c->lr));
+    rt_backtrace(c->r[1]);
     exit(70);
 }
 

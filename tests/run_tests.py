@@ -54,6 +54,8 @@ addic. r5,r6,77|subfic r5,r6,500|mulli r5,r6,-321|ori r5,r6,0xF00F|oris r5,r6,0x
 xoris r5,r6,0x1234|andi. r5,r6,0xFF0|andis. r5,r6,0xFF00|cmpw cr3,r6,r7|cmplw cr5,r6,r7|cmpwi cr0,r6,-5
 cmplwi cr7,r6,99|crand 3,9,14|crandc 5,6,7|creqv 0,1,2|crnand 31,30,29|crnor 8,16,24|cror 4,2,1|crorc 11,12,13
 crxor 6,6,6|mcrf cr2,cr6|mfcr r5|mtcrf 0xA5,r6|mfxer r5|divw{.} r5,r6,r9|divwu{.} r5,r6,r9|mfctr r5|mtctr r6
+addo{.} r5,r6,r7|subfo{.} r5,r6,r7|mullwo{.} r5,r6,r7|nego{.} r5,r6|addco{.} r5,r6,r7|addeo{.} r5,r6,r7
+subfeo{.} r5,r6,r7|addmeo{.} r5,r6|addzeo{.} r5,r6|subfmeo{.} r5,r6|subfzeo{.} r5,r6|divwo{.} r5,r6,r9
 """.replace("\n", "|")
 FLOAT = """fadd f5,f6,f7|fsub f5,f6,f7|fmul f5,f6,f7|fdiv f5,f6,f7|fmadd f5,f6,f7,f8|fmsub f5,f6,f7,f8
 fnmadd f5,f6,f7,f8|fnmsub f5,f6,f7,f8|fadds f5,f6,f7|fsubs f5,f6,f7|fmuls f5,f6,f7|fdivs f5,f6,f7
@@ -309,6 +311,10 @@ again {a}
 slept
 alarms 1
 spinner 777
+dsp
+task 0
+mixed 2
+audio
 read 1
 arg 42
 sum {sum}
@@ -368,7 +374,7 @@ def test_system(d: Path, rng: random.Random) -> None:
         got = "".join(x + "\n" for x in out.splitlines() if not x.startswith("["))
         if got != want:
             raise SystemExit(f"system on {host} differs; the log:\n{out}\nwanted:\n{want}")
-        print(f"system ({host}): threads, sleep, retraces, disc and NAND")
+        print(f"system ({host}): threads, sleep, retraces, disc and NAND, DSP")
 
 
 def main() -> None:

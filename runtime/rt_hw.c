@@ -83,6 +83,60 @@ int rt_vi_due(void)
 
 int rt_pe_due(void) { int p = pe_pending; pe_pending = 0; return p; }
 
+/* ---- audio: the DSP and the output's DMA ----
+ * The DSP answers the SDK's task protocol and takes the mixer's command lists, but mixes nothing yet: silence, at the
+ * pace the game expects. */
+enum { DSP_CSR = 0x500A, AI_LEN = 0x5036, MAILS = 8 };
+static struct { uint32_t mail; uint64_t at; int raised; } mails[MAILS];
+static unsigned mail_head, mail_tail;
+static uint32_t mail_hi;
+static int dsp_running, dsp_expect; /* mails still to come of a sequence; negative: a task switch */
+static uint32_t dsp_last;
+static uint64_t next_ai;
+
+static void dsp_send(uint32_t mail, uint32_t delay_us)
+{
+    if (mail_tail - mail_head == MAILS) return;
+    mails[mail_tail % MAILS].mail = mail;
+    mails[mail_tail % MAILS].raised = 0;
+    mails[mail_tail++ % MAILS].at = rt_time_base() + delay_us * (TB_HZ / 1000000);
+}
+static int dsp_ready(void) { return mail_head != mail_tail && rt_time_base() >= mails[mail_head % MAILS].at; }
+
+static void dsp_receive(uint32_t mail)
+{
+    uint32_t before = dsp_last;
+    dsp_last = mail;
+    if (dsp_expect < 0) { /* a switch: ten words, the seventh on being the start; zeros follow it for a new task */
+        if (++dsp_expect == 0) dsp_send(mail || before ? 0xDCD10001u : 0xDCD10000u, 20);
+        return;
+    }
+    if (before == 0x80F3D001u) { dsp_running = 1; dsp_send(0xDCD10000u, 20); }             /* the first task starts */
+    else if ((before & 0xFFFF0000u) == 0xBABE0000u) { dsp_send(0xDCD10002u, 500); dsp_last = 0; } /* a frame is mixed */
+    else if (mail == 0xCDD10001u) dsp_expect = -10;
+    else if (mail == 0xCDD10002u) dsp_running = 0;
+}
+
+int rt_dsp_due(void)
+{
+    if (!dsp_ready() || mails[mail_head % MAILS].raised || !(get(0, DSP_CSR, 2) & 0x100)) return 0;
+    mails[mail_head % MAILS].raised = 1;
+    put(0, DSP_CSR, get(0, DSP_CSR, 2) | 0x80, 2);
+    return 1;
+}
+
+int rt_ai_due(void)
+{
+    uint32_t len = get(0, AI_LEN, 2);
+    uint64_t now = rt_time_base(), period = (len & 0x7FFF) * 8ull * TB_HZ / 32000; /* 8 stereo samples a block */
+    if (!(len & 0x8000) || !period) { next_ai = 0; return 0; }
+    if (!next_ai) next_ai = now;
+    if (now < next_ai || !(get(0, DSP_CSR, 2) & 0x10)) return 0;
+    next_ai = now - next_ai > 4 * period ? now + period : next_ai + period;
+    put(0, DSP_CSR, get(0, DSP_CSR, 2) | 0x08, 2);
+    return 1;
+}
+
 static uint8_t *cache_ptr(uint32_t addr, int size)
 {
     uint32_t off = addr - 0xE0000000u;
@@ -122,6 +176,16 @@ uint64_t rt_io_read(uint32_t addr, int size)
     }
     if (!bank && off == 0x3000) return get(bank, off, size) | 0x10000u; /* the reset button isn't held */
     if (!bank && off == 0x5000) return 0;                               /* the DSP has taken the last mail */
+    if (!bank && off == 0x5004) {                                       /* a mail from the DSP, or its greeting */
+        uint32_t mail = dsp_ready() ? mails[mail_head % MAILS].mail : dsp_running ? 0 : 0x8071FEEDu;
+        if (size == 2) return mail >> 16;
+        if (dsp_ready()) mail_head++;
+        return mail;
+    }
+    if (!bank && off == 0x5006) {                                       /* reading the low half takes it */
+        if (dsp_ready()) return mails[mail_head++ % MAILS].mail & 0xFFFF;
+        return dsp_running ? 0 : 0xFEED;
+    }
     if (bank && off == 0x6C08) return (uint32_t)(rt_time_base() * 48000 / TB_HZ); /* audio samples played */
     return get(bank, off, size);
 }
@@ -142,7 +206,14 @@ void rt_io_write(uint32_t addr, uint64_t v, int size)
         fifo_last = size == 1 ? (uint8_t)v : 0;
         return;
     }
-    if (!bank && off == 0x500A) /* DSP control: writing 1 clears an interrupt; reset ends at once */
+    if (!bank && off == 0x5000) {
+        mail_hi = (uint32_t)(size == 4 ? v >> 16 : v);
+        if (size == 4) dsp_receive((uint32_t)v);
+        return;
+    }
+    if (!bank && off == 0x5002) { dsp_receive(mail_hi << 16 | (uint32_t)v); return; }
+    if (!bank && off == DSP_CSR && (v & 1)) { dsp_running = dsp_expect = 0; mail_head = mail_tail; }
+    if (!bank && off == DSP_CSR) /* DSP control: writing 1 clears an interrupt; reset ends at once */
         v = (v & ~0xA9ull & 0xFFFF) | (get(0, off, 2) & ~v & 0xA8);
     if (bank && off >= 0x6800 && off < 0x683C && (off - 0x6800) % 0x14 == 0x0C) v &= ~1ull; /* EXI transfers end at once */
     if (bank && off == 0x6434) v &= ~1ull;                                                 /* and serial ones */

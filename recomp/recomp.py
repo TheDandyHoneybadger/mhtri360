@@ -11,7 +11,6 @@ import bisect
 import hashlib
 import json
 import struct
-from collections import Counter
 from pathlib import Path
 
 import dol as dolfile
@@ -33,7 +32,7 @@ class Program:
             self.code[f.addr] = struct.unpack_from(f">{n}I", s.data, f.addr - s.addr)
         self.starts = [f.addr for f in self.funcs]
         self.names = {f.addr: f.name for f in self.funcs}
-        self.missing: Counter = Counter()
+        self.missing: dict[tuple[int, int], list] = {}
         self.unknown_targets: set[int] = set()
         self.inner = self.find_inner()
         self.entries = self.find_entries()
@@ -134,9 +133,15 @@ class Program:
             return f"if ({cond}) {{ {go} }}" if cond else go
         s = simple(w)
         if s is None:
-            self.missing[(op, xo)] += 1
+            self.missing.setdefault((op, xo), []).append((pc, w, self.names[start]))
             return f"rt_unimplemented(c, 0x{pc:08X}u, 0x{w:08X}u);"
         return s.replace("PC", f"0x{pc:08X}u") if op in (3, 31) else s
+
+
+def label(p: Program, e: int) -> str:
+    start = p.entries.get(e, e)
+    name = "".join(ch if ch.isalnum() or ch in "_$@<>,." else "_" for ch in p.names[start])[:70]
+    return name + (f"+0x{e - start:X}" if e != start else "")
 
 
 def exports(p: Program) -> str:
@@ -166,7 +171,7 @@ def generate(p: Program, out: Path, per_file: int) -> dict:
         files += 1
     (out / "table.c").write_text(
         head + f"const uint32_t rt_entry = 0x{p.dol.entry:08X}u;\nconst uint32_t rt_func_count = {len(entries)};\n"
-        "const RtFunc rt_funcs[] = {\n" + "".join(f"    {{0x{e:08X}u, f_{e:08X}}},\n" for e in entries) + "};\n\n"
+        "const RtFunc rt_funcs[] = {\n" + "".join(f"    {{0x{e:08X}u, f_{e:08X}, \"{label(p, e)}\"}},\n" for e in entries) + "};\n\n"
         "/* the game's functions that the host calls */\n" + exports(p))
     # image.bin: {address, size, bytes} for each section, ended by a zero size
     with (out / "image.bin").open("wb") as fh:
@@ -177,7 +182,9 @@ def generate(p: Program, out: Path, per_file: int) -> dict:
     return {
         "functions": len(p.funcs), "extra_entries": len(p.entries), "files": files, "replaced": hle,
         "text_bytes": text, "covered_bytes": sum(4 * len(w) for w in p.code.values()),
-        "untranslated": {f"op {o} xo {x}": n for (o, x), n in p.missing.most_common()},
+        "untranslated": {
+            f"op {o} xo {x}": {"count": len(at), "where": [f"{a:08X} {w:08X} {n}" for a, w, n in at[:6]]}
+            for (o, x), at in sorted(p.missing.items(), key=lambda kv: -len(kv[1]))},
         "unknown_targets": [f"0x{t:08X}" for t in sorted(p.unknown_targets)],
     }
 
@@ -207,7 +214,7 @@ def main() -> None:
     report = generate(p, a.out, a.per_file)
     (a.out / "report.json").write_text(json.dumps(report, indent=2))
     print(f"{report['functions']} functions, {report['covered_bytes']} of {report['text_bytes']} bytes of code, "
-          f"{sum(report['untranslated'].values())} instructions not translated, "
+          f"{sum(v['count'] for v in report['untranslated'].values())} instructions not translated, "
           f"{len(report['unknown_targets'])} unknown branch targets")
 
 

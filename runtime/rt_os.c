@@ -220,6 +220,8 @@ void rt_poll(Ctx *c)
     if (rt_dec_due()) interrupt(c, DECREMENTER);
     else if (cb_head != cb_tail) interrupt(c, CALLBACK);
     else if (rt_pe_due()) interrupt(c, INT_PE_FINISH);
+    else if (rt_dsp_due()) interrupt(c, INT_DSP);
+    else if (rt_ai_due()) interrupt(c, INT_AI_DMA);
     else if (rt_vi_due()) interrupt(c, INT_VI);
     else any = 0;
     if (!any && !rt_r32(CURRENT_THREAD) && rt_r32(CURRENT_CONTEXT)) { /* idle: leave the CPU to the host */
@@ -237,7 +239,7 @@ NOTHING(BATConfig) NOTHING(__OSInitMemoryProtection) NOTHING(__OSRestoreCodeExec
 NOTHING(DCEnable) NOTHING(DCInvalidateRange) NOTHING(DCFlushRange) NOTHING(DCStoreRange) NOTHING(DCFlushRangeNoSync)
 NOTHING(DCStoreRangeNoSync) NOTHING(ICInvalidateRange) NOTHING(ICFlashInvalidate) NOTHING(ICEnable)
 NOTHING(__LCEnable) NOTHING(LCEnable) NOTHING(LCDisable) NOTHING(LCQueueWait) ZERO(LCQueueLength)
-NOTHING(__AIClockInit) NOTHING(__OSInitAudioSystem) NOTHING(__OSStopAudioSystem)
+NOTHING(__AIClockInit) NOTHING(__AI_SRC_INIT) NOTHING(__OSInitAudioSystem) NOTHING(__OSStopAudioSystem)
 void hle___VISendI2CData(Ctx *c) { c->r[3] = 1; }
 void hle_PPCHalt(Ctx *c) { rt_fault(c, "the game halted", c->lr); }
 
@@ -260,6 +262,18 @@ static void print(uint32_t p, uint32_t n)
 void hle___write_console(Ctx *c) { print(c->r[4], rt_r32(c->r[5])); c->r[3] = 0; }
 void hle_WriteUARTN(Ctx *c) { print(c->r[3], c->r[4]); c->r[3] = 0; }
 
+/* What every guest thread is doing: read while they run, so a snapshot may be a little torn */
+static void report(void)
+{
+    rt_log("[state] %u retraces; the current thread is %08X\n", (unsigned)rt_retraces, rt_r32(CURRENT_THREAD));
+    for (Thread *t = threads; t; t = t->next) {
+        uint32_t k = t->context;
+        rt_log("[state] thread %08X%s: state %u, priority %u, waits on %08X\n    %s\n", k, t == current ? " (running)" : "",
+               k ? rt_r16(k + 0x2C8) : 0, k ? rt_r32(k + 0x2D0) : 0, k ? rt_r32(k + 0x2DC) : 0, rt_name(t->c.lr));
+        rt_backtrace(t->c.r[1]);
+    }
+}
+
 /* ---- start-up ---- */
 static void *first_thread(void *arg)
 {
@@ -271,7 +285,7 @@ static void *first_thread(void *arg)
     exit(0);
 }
 
-int rt_boot(const char *dir)
+int rt_boot(const char *dir, unsigned seconds)
 {
     char path[512];
     pthread_attr_t a;
@@ -280,11 +294,17 @@ int rt_boot(const char *dir)
     if (!rt_init() || !rt_load_image(path)) { rt_log("[boot] can't read %s\n", path); return 1; }
     if (!rt_disc_open(dir)) return 1;
     rt_disc_boot_info();
+    rt_nand_init();
     rt_log("[boot] %u functions, entry %08X\n", (unsigned)rt_func_count, rt_entry);
     current = new_thread(0);
     pthread_attr_init(&a);
     pthread_attr_setstacksize(&a, 4 * HOST_STACK);
     if (pthread_create(&id, &a, first_thread, current)) return 1;
-    pthread_join(id, NULL);   /* the game's first thread may end while others go on */
-    for (;;) { struct timespec t = {1, 0}; nanosleep(&t, NULL); }
+    pthread_detach(id);
+    for (unsigned s = 1;; s++) { /* reports go to the log early, and when a test ends */
+        struct timespec t = {1, 0};
+        nanosleep(&t, NULL);
+        if (s == 30 || s == seconds) report();
+        if (s == seconds) exit(0);
+    }
 }

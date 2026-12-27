@@ -9,7 +9,6 @@ OUT="${2:?uso: build_all.sh <disco> <pasta de saida>}"
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="${MHTRI360_WORK:-$HOME/mhtri360-build}"
 XSDK="$WORK/xsdk"
-XGCC="$HOME/xsdk-gcc"        # o mesmo lugar que o gow360 usa: a toolchain e aproveitada
 DISC_ID=RMHE08
 DOL_SHA1=bf4850739478caaedfe675949eb7c28595a7fde9
 DECOMP_REV=fcb952e46628f753614516f8fccb991c4067aa57
@@ -81,8 +80,11 @@ tail -n 15 "$OUT/diagnostico.txt"
 
 step "6/7 SDK do Xbox 360 (na primeira vez compila o GCC: 30 a 90 minutos)"
 checkout "$XSDK" https://github.com/xenosworks/xsdk "$XSDK_REV"
+# Uma toolchain por versao da receita do xsdk: ele recusa as antigas, e a do gow360 fica como esta
+RECIPE=$(cat "$XSDK"/tools/toolchain/* | sha256sum | cut -c1-12)
+XGCC="$WORK/xsdk-gcc-$RECIPE"
 if [ ! -x "$XGCC/bin/powerpc-xsdk-elf-g++" ]; then
-	TW="$HOME/xsdk-gcc-work"
+	TW="$WORK/xsdk-gcc-work-$RECIPE"
 	rm -rf "$TW/build/gcc"   # uma etapa interrompida no meio nao recomeca limpa
 	# Os fontes antes, com novas tentativas: o script do xsdk para na primeira queda de conexao (e confere os SHA-256)
 	mkdir -p "$TW/src"

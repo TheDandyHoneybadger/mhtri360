@@ -101,7 +101,22 @@ static void start(int i, void (*fn)(u32), u32 arg, int prio)
 /* ---- interrupts ---- */
 static volatile u32 retraces, alarms;
 static void retrace(u32 n, u32 ctx) { (void)ctx; if (n == 24) { VI(0x30) &= 0x7FFF; retraces++; wake(1); } }
-STUB u32 __OSGetInterruptHandler(u32 n) { return n == 24 ? (u32)retrace : 0; }
+#define DSP(o) (*(volatile u16 *)(0xCC005000 + (o)))
+static volatile u32 mails, last_mail, buffers;
+static void dsp(u32 n, u32 ctx)
+{
+    (void)n; (void)ctx;
+    DSP(0xA) = (u16)((DSP(0xA) & ~0x28) | 0x80);
+    while (!(DSP(4) & 0x8000)) {}
+    last_mail = (u32)DSP(4) << 16; last_mail |= DSP(6);
+    mails++; wake(4);
+}
+static void audio(u32 n, u32 ctx) { (void)n; (void)ctx; DSP(0xA) = (u16)((DSP(0xA) & ~0xA0) | 8); buffers++; wake(5); }
+static void send(u32 m) { DSP(0) = (u16)(m >> 16); DSP(2) = (u16)m; while (DSP(0) & 0x8000) {} }
+STUB u32 __OSGetInterruptHandler(u32 n)
+{
+    return n == 24 ? (u32)retrace : n == 7 ? (u32)dsp : n == 5 ? (u32)audio : 0;
+}
 STUB void DecrementerExceptionCallback(u32 e, Context *ctx)
 {
     (void)e;
@@ -150,6 +165,24 @@ void guest_main(void)
     spin_stop = 1;
     wait_for((u32)&threads[3]);
     say_num("spinner ", log_[3]);
+
+    u32 k = off();                    /* the DSP starts a task, takes a command list; audio buffers go by */
+    DSP(0xA) = 0x110;
+    while (!(DSP(4) & 0x8000)) {}
+    say(DSP(6) == 0xFEED ? "dsp\n" : "no dsp\n");
+    send(0x80F3D001); send(0x30);
+    wait_for(4);
+    say_num("task ", last_mail - 0xDCD10000);
+    send(0xBABE0080); send(0x80100000);
+    wait_for(4);
+    say_num("mixed ", last_mail - 0xDCD10000);
+    t = now();
+    DSP(0x36) = 0x8000 | 12;          /* 96 samples: 3 ms at 32 kHz */
+    while (buffers < 21) wait_for(5);
+    DSP(0x36) = 0;
+    ms = (u32)((now() - t) / 60750);
+    say(ms >= 55 && ms < 200 ? "audio\n" : "audio out of step\n");
+    set_msr(k);
 
     s32 di = IOS_Open("/dev/di", 0);
     u32 cmd[8] = {0x71000000, 0x20, 0, 0}, sum = 0;

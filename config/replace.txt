@@ -37,6 +37,7 @@ LCQueueWait
 
 # hardware with no counterpart yet
 __AIClockInit
+__AI_SRC_INIT
 __OSInitAudioSystem
 __OSStopAudioSystem
 __VISendI2CData
@@ -46,10 +47,7 @@ PPCHalt
 __write_console
 WriteUARTN
 
-# IOS: the disc, the NAND, titles
-IPCInit
-IPCReInit
-IPCCltInit
+# IOS: the disc, the NAND, titles. IPCInit and IPCCltInit stay the game's: others share the buffer they set up
 IOS_Open
 IOS_OpenAsync
 IOS_OpenTimed

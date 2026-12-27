@@ -16,7 +16,7 @@ typedef struct Ctx {
     uint8_t ca, so, ov, xer_count;
 } Ctx;
 
-typedef struct { uint32_t addr; void (*fn)(Ctx *); } RtFunc;
+typedef struct { uint32_t addr; void (*fn)(Ctx *); const char *name; } RtFunc;
 extern const RtFunc rt_funcs[];
 extern const uint32_t rt_func_count, rt_entry;
 
@@ -28,6 +28,8 @@ void rt_poll(Ctx *c);
 #define RT_LOOP(c) do { if (__builtin_expect(--rt_poll_count < 0, 0)) rt_poll(c); } while (0)
 
 int rt_init(void);
+const char *rt_name(uint32_t addr); /* "function+0x10", in a buffer reused every eighth call */
+void rt_backtrace(uint32_t sp);
 int rt_load_image(const char *path);
 void rt_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
 void rt_call(Ctx *c, uint32_t addr);
@@ -92,6 +94,8 @@ static inline uint32_t rt_adc(Ctx *c, uint32_t a, uint32_t b, uint32_t carry)
     c->ca = (uint8_t)(v >> 32);
     return (uint32_t)v;
 }
+static inline void rt_overflow(Ctx *c, int v) { c->ov = v != 0; c->so |= c->ov; }
+static inline int rt_add_overflows(uint32_t a, uint32_t b, uint32_t sum) { return (int32_t)((a ^ sum) & (b ^ sum)) < 0; }
 /* Division by zero, and 0x80000000 / -1, leave the sign's fill in the register on this CPU family */
 static inline uint32_t rt_divw(uint32_t a, uint32_t b)
 {
