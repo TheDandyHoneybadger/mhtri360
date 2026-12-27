@@ -274,6 +274,8 @@ static void report(void)
     }
 }
 
+void hle_RSONotifyModuleLoaded(Ctx *c) { rt_module_loaded(c->r[3]); }
+
 /* ---- start-up ---- */
 static void *first_thread(void *arg)
 {

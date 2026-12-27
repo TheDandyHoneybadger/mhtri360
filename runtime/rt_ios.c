@@ -206,15 +206,17 @@ static int nand_path(uint32_t p, char *out, size_t room)
 static int is_dir(const char *p) { struct stat s; return !stat(p, &s) && S_ISDIR(s.st_mode); }
 static int exists(const char *p) { struct stat s; return !stat(p, &s); }
 
+static void make_dir(const char *p) { if (!exists(p)) mkdir(p, 0777); }
+
 void rt_nand_init(void)
 {
     static const char *const dirs[] = {"", "/tmp", "/shared2", "/title"};
     char p[400];
-    for (unsigned i = 0; i < 4; i++) { snprintf(p, sizeof p, "%s/nand%s", root, dirs[i]); mkdir(p, 0777); }
+    for (unsigned i = 0; i < 4; i++) { snprintf(p, sizeof p, "%s/nand%s", root, dirs[i]); make_dir(p); }
     uint64_t t = title_id();
-    snprintf(p, sizeof p, "%s/nand/title/%08x", root, (unsigned)(t >> 32)); mkdir(p, 0777);
-    snprintf(p, sizeof p, "%s/nand/title/%08x/%08x", root, (unsigned)(t >> 32), (unsigned)t); mkdir(p, 0777);
-    snprintf(p, sizeof p, "%s/nand/title/%08x/%08x/data", root, (unsigned)(t >> 32), (unsigned)t); mkdir(p, 0777);
+    snprintf(p, sizeof p, "%s/nand/title/%08x", root, (unsigned)(t >> 32)); make_dir(p);
+    snprintf(p, sizeof p, "%s/nand/title/%08x/%08x", root, (unsigned)(t >> 32), (unsigned)t); make_dir(p);
+    snprintf(p, sizeof p, "%s/nand/title/%08x/%08x/data", root, (unsigned)(t >> 32), (unsigned)t); make_dir(p);
 }
 
 static int32_t fs_ioctl(uint32_t cmd, uint32_t in, uint32_t out)
@@ -298,7 +300,11 @@ static int32_t fs_ioctlv(uint32_t cmd, uint32_t in, uint32_t out, uint32_t vec)
     return E_INVAL;
 }
 
-/* ---- /dev/di: 1 is success, 2 an error of the drive ---- */
+/* ---- /dev/di: 1 is success, 2 an error of the drive, whose code the next E0 command gives ---- */
+#define DISC_SIZE 0x118280000ull /* one layer */
+static uint32_t drive_error;
+static int32_t drive_fails(uint32_t code) { drive_error = code; return 2; }
+
 static int32_t di_ioctl(uint32_t cmd, uint32_t in, uint32_t out, uint32_t out_size)
 {
     uint32_t size = rt_r32(in + 4);
@@ -313,6 +319,7 @@ static int32_t di_ioctl(uint32_t cmd, uint32_t in, uint32_t out, uint32_t out_si
         rt_disc_read(off, out, size);
         return 1;
     case 0x8D: { /* outside the partition: the disc's header and a table with one partition */
+        if (off + size > DISC_SIZE) return drive_fails(0x052100); /* no such block: the SDK checks for this at start-up */
         if (size > out_size || !guest_range(out, size)) return 2;
         memset(rt_ptr(out), 0, size);
         for (uint32_t i = 0; i + 4 <= size; i += 4) {
@@ -326,7 +333,9 @@ static int32_t di_ioctl(uint32_t cmd, uint32_t in, uint32_t out, uint32_t out_si
     }
     case 0x88: if (out_size >= 4) rt_w32(out, 2); return 1;       /* a disc is in */
     case 0x7A: if (out_size >= 4) rt_w32(out, 0); return 1;       /* cover register: closed */
-    case 0x95: case 0x96: case 0xE0: if (out_size >= 4) rt_w32(out, 0); return 1;
+    case 0x95: case 0x96: if (out_size >= 4) rt_w32(out, 0); return 1;
+    case 0xE0: if (out_size >= 4) rt_w32(out, drive_error); drive_error = 0; return 1;
+    case 0xA4: return drive_fails(0x052000); /* DVD-Video's keys: a command that this drive doesn't have */
     case 0x79: case 0x7E: case 0x8C: case 0x86: case 0x87: case 0x89: case 0x8A: case 0x8E: case 0xAB: case 0xDD: case 0xE3: case 0xE4: return 1;
     default: rt_log("[ios] /dev/di: command %02X isn't implemented\n", cmd); return 2;
     }

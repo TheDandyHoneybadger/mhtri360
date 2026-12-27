@@ -3,7 +3,8 @@
 1. instructions: random operands, the recompiled C against the instruction itself run by qemu's PowerPC;
 2. paired singles, which qemu doesn't run: against a model written here from the CPU manual's definitions;
 3. a program built for the guest, packed as a DOL, recompiled, and compared with the same source built natively;
-4. the system layer, with a guest program that has a scheduler of its own.
+4. a module that is loaded at two addresses, against the same source built natively;
+5. the system layer, with a guest program that has a scheduler of its own.
 """
 from __future__ import annotations
 
@@ -19,10 +20,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "recomp"))
 import dol  # noqa: E402
+import make_rso  # noqa: E402
 from emit import simple  # noqa: E402
 
 PPC = "powerpc-linux-gnu-"
 QEMU = ["qemu-ppc", "-cpu", "7447a"]
+GUEST = ["-fno-asynchronous-unwind-tables", "-mcpu=750", "-ffreestanding", "-fno-pic", "-fno-builtin", "-fno-jump-tables"]
 CORE = [ROOT / "runtime/rt_core.c", ROOT / "runtime/rt_hw.c"]
 WARN = ["-O2", "-Wall", "-Werror", "-Wno-unused-label", f"-I{ROOT / 'runtime'}"]
 HOSTS = {"x86": (["gcc", "-ffp-contract=off"], []),
@@ -109,7 +112,7 @@ n_{i}: stwu 1,-16(1)
 #include <stdio.h>
 #include "ppc_rt.h"
 typedef struct {{ uint32_t r5, r6, r7, r8, r9, cr, xer, ctr; double f[4]; }} S;
-const RtFunc rt_funcs[1]; const uint32_t rt_func_count, rt_entry;
+const RtFunc rt_funcs[1]; const uint32_t rt_func_count, rt_entry, rt_module_count; RtModule rt_modules[1];
 {chr(10).join(fns)}
 {chr(10).join(f"void n_{i}(S *);" for i in range(n))}
 static void (*const E[])(Ctx *) = {{{", ".join(f"e_{i}" for i in range(n))}}};
@@ -212,7 +215,7 @@ def test_paired(d: Path, rng: random.Random) -> None:
     (d / "ps.c").write_text(f"""
 #include <stdio.h>
 #include "ppc_rt.h"
-const RtFunc rt_funcs[1]; const uint32_t rt_func_count, rt_entry;
+const RtFunc rt_funcs[1]; const uint32_t rt_func_count, rt_entry, rt_module_count; RtModule rt_modules[1];
 {fns}
 static void (*const P[])(Ctx *) = {{{", ".join(f"p_{i}" for i in range(len(names)))}}};
 static const struct {{ int i, d; double v[6], want[2]; }} T[] = {{{",".join(checks)}}};
@@ -258,8 +261,7 @@ int main(void) {{
 
 def make_dol(d: Path, opt: str, source: str = "guest.c") -> str:
     """Builds a source of tests/ for the guest; writes guest.dol and symbols.txt, returns the address of its results."""
-    run(PPC + "gcc", opt, "-mcpu=750", "-ffreestanding", "-fno-pic", "-no-pie", "-nostdlib", "-static", "-fno-builtin", "-fno-jump-tables",
-                "-Wl,-Ttext=0x80004000", "-Wl,-e,guest_main", "-Wl,--build-id=none", "-o", d / "guest.elf",
+    run(PPC + "gcc", opt, *GUEST, "-no-pie", "-nostdlib", "-static", "-Wl,-Ttext=0x80004000", "-Wl,-e,guest_main", "-Wl,--build-id=none", "-o", d / "guest.elf",
         ROOT / "tests" / source, "-lgcc")
     elf = (d / "guest.elf").read_bytes()
     shoff, = struct.unpack_from(">I", elf, 32)
@@ -303,6 +305,41 @@ def test_program(d: Path) -> None:
             print(f"program {opt} ({host}): the same results as the native build")
 
 
+MAIN = "%s u32 main_value = 1000, main_table[4] = {7, 77, 777, 7777}; u32 main_mix(u32 a, u32 b) { return a * 31 + (b ^ a >> 3); }"
+
+
+def test_module(d: Path) -> None:
+    (d / "main_n.c").write_text(MAIN % '#define NATIVE\n#include <stdio.h>\n#include "module.c"\n' + """
+        int main(void) { u32 out[64], n = module_run(out); for (u32 i = 0; i < n; i++) printf("%08X\\n", out[i]); }""")
+    (d / "main_g.c").write_text(MAIN % "typedef unsigned u32;" + " u32 results[64]; void guest_main(void) { results[0] = main_mix(1, main_value); }")
+    run("gcc", "-O1", f"-I{ROOT / 'tests'}", "-o", d / "module_native", d / "main_n.c")
+    want = run(d / "module_native")
+    make_dol(d, "-O1", d / "main_g.c")
+    at = {n: int(a, 16) for a, _, n in (x.split() for x in run(PPC + "nm", d / "guest.elf").splitlines())}
+    r13 = at["main_value"] - 0x100
+    with (d / "symbols.txt").open("a") as f:  # a second way into main_mix, as the register save helpers have
+        f.write(f"inside = .text:0x{at['main_mix'] + 4:X}; // type:label scope:global\n")
+    for opt in ("-O0", "-O2", "-O3"):
+        run(PPC + "gcc", *GUEST, opt, "-c", "-o", d / "module.o", ROOT / "tests/module.c")
+        rso, how = make_rso.build((d / "module.o").read_bytes(), "module_run")
+        (d / "files").mkdir(exist_ok=True)
+        (d / "files/module.rso").write_bytes(rso)
+        gen = d / f"mod{opt}"
+        print(f"module {opt}:", run(sys.executable, ROOT / "recomp/recomp.py", "--dol", d / "guest.dol", "--symbols", d / "symbols.txt",
+                                    "--out", gen, "--modules", d / "files").strip().splitlines()[-1])
+        if f"f_{at['main_mix'] + 4:08X}(Ctx *c)" not in (gen / "code_0000.c").read_text():
+            raise SystemExit("a label inside a function has no entry")
+        for host, (cc, emu) in HOSTS.items():
+            exe = d / f"mod_{host}{opt}"
+            run(*cc, *WARN, f"-I{gen}", "-o", exe, *gen.glob("*.c"), *CORE, ROOT / "tests/module_host.c", "-lm")
+            for base in (0x80900000, 0x80B12340):
+                (d / "linked").write_bytes(make_rso.link(rso, how, base, base + 0x20000, at, r13))
+                got = run(*emu, exe, gen / "image.bin", d / "linked", f"{base:x}", f"{r13:x}", f"{how['run']:x}", "80C00000")
+                if got != f"[module] module.plf at {base:08X}\n{want}module_run+0x8\n":
+                    raise SystemExit(f"module {opt} on {host} at {base:08X} differs:\n{got}\nwanted:\n{want}")
+        print(f"module {opt}: the same results as the native build, at two addresses")
+
+
 OS_WANT = """start
 workers 2
 a {a}
@@ -319,6 +356,8 @@ read 1
 arg 42
 sum {sum}
 bad read 2
+past the end 2
+error 336128
 create 0
 exists 105
 wrote 8
@@ -384,6 +423,7 @@ def main() -> None:
         test_instructions(d, rng)
         test_paired(d, rng)
         test_program(d)
+        test_module(d)
         test_system(d, rng)
     print("all passed")
 

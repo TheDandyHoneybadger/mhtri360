@@ -43,6 +43,9 @@ __OSStopAudioSystem
 __VISendI2CData
 PPCHalt
 
+# modules: their code has to be found where the game puts it
+RSONotifyModuleLoaded
+
 # text the game prints
 __write_console
 WriteUARTN

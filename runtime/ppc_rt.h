@@ -20,6 +20,12 @@ typedef struct { uint32_t addr; void (*fn)(Ctx *); const char *name; } RtFunc;
 extern const RtFunc rt_funcs[];
 extern const uint32_t rt_func_count, rt_entry;
 
+/* The parts of the game that it loads from the disc: addresses in funcs are offsets, base is 0 until one is loaded */
+typedef struct { const char *name; const RtFunc *funcs; uint32_t func_count, code_end, base; } RtModule;
+extern RtModule rt_modules[];
+extern const uint32_t rt_module_count;
+void rt_module_loaded(uint32_t at); /* the game placed a module there, its header's offsets already addresses */
+
 #define RT_SIGN 0x8000000000000000ull
 /* On every backward branch and write to the MSR: every so often, a look at the clock and at pending interrupts */
 extern int rt_poll_count;
@@ -67,6 +73,16 @@ static inline uint64_t rt_swap64(uint64_t v) { return __builtin_bswap64(v); }
         v = RT_BE(n, v); memcpy(rt_ptr(a), &v, sizeof v); }
 static inline uint8_t rt_swap8(uint8_t v) { return v; }
 RT_ACCESS(8) RT_ACCESS(16) RT_ACCESS(32) RT_ACCESS(64)
+
+/* What the game's linker wrote into a module's instruction */
+static inline uint32_t rt_mem_word(uint32_t a) { uint32_t v; memcpy(&v, rt_ptr(a), 4); return RT_BE(32, v); }
+static inline uint32_t rt_linked(uint32_t w) { return (uint32_t)(int32_t)(int16_t)w; }
+static inline uint32_t rt_small_data(const Ctx *c, uint32_t w) { uint32_t a = w >> 16 & 31; return (a ? c->r[a] : 0) + rt_linked(w); }
+static inline uint32_t rt_branch_target(uint32_t w, uint32_t pc)
+{
+    uint32_t d = (uint32_t)((int32_t)((w & 0x03FFFFFCu) << 6) >> 6);
+    return w & 2 ? d : pc + d;
+}
 
 static inline void rt_dcbz(uint32_t a)
 {

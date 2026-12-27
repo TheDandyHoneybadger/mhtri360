@@ -245,6 +245,29 @@ def floating(w: int) -> str | None:
     }.get(x10)
 
 
+def linked(w: int, word: str, small_data: bool) -> str | None:
+    """C for an instruction whose 16-bit field the game's linker fills in: `word` is its address in guest memory.
+    With small_data the linker chooses the base register too."""
+    op, d, a = w >> 26, bits(w, 6, 10), bits(w, 11, 15)
+    signed, high = f"rt_linked(rt_mem_word({word}))", f"(rt_mem_word({word}) << 16)"
+    base = f"{r(a)} + " if a else ""
+    if small_data:
+        base, signed = "", f"rt_small_data(c, rt_mem_word({word}))"
+    if op == 14:
+        return f"{r(d)} = {base}{signed};"
+    if op in MEM_D:
+        return memory(MEM_D[op], d, a, base + signed)
+    if small_data:
+        return None
+    if op == 15:
+        return f"{r(d)} = {base}{high};"
+    if op in (12, 13):
+        return f"{r(d)} = rt_adc(c, {r(a)}, {signed}, 0);" + (f" rt_cr0(c, {r(d)});" if op == 13 else "")
+    if op in (24, 25):
+        return f"{r(a)} = {r(d)} | {high if op == 25 else f'(rt_mem_word({word}) & 0xFFFF)'};"
+    return None
+
+
 def simple(w: int) -> str | None:
     """C for an instruction that doesn't branch; None when it isn't translated."""
     op, d, a = w >> 26, bits(w, 6, 10), bits(w, 11, 15)

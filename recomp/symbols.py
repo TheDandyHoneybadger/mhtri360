@@ -19,6 +19,11 @@ class Function:
         return self.addr + self.size
 
 
+def labels(text: str) -> set[int]:
+    """Named places inside functions, such as the register save helpers: modules call them too."""
+    return {int(m[2], 16) for m in map(LINE.match, text.splitlines()) if m and "type:label" in m[3] and "scope:global" in m[3]}
+
+
 def parse(text: str) -> list[Function]:
     """Functions by address. Several names at one address keep the first; a function without a size is an error."""
     found: dict[int, Function] = {}

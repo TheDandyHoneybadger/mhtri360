@@ -1,0 +1,45 @@
+/* A module that the main program loads: built for the guest, linked as the game's own code does, and also natively. */
+typedef unsigned u32; typedef int s32; typedef unsigned char u8;
+extern u32 main_mix(u32 a, u32 b);   /* the main program's */
+extern u32 main_value, main_table[4];
+#ifdef NATIVE
+#define SMALL_READ() main_value
+#else
+static u32 SMALL_READ(void) { u32 v; __asm__("lwz %0, main_value@sda21(0)" : "=r"(v)); return v; }
+#endif
+static u32 counter, cells[40];
+u32 seeds[6] = {3, 1, 4, 1, 5, 9};
+
+static __attribute__((noinline)) s32 pick(s32 k, s32 a, s32 b)
+{
+    static const void *const jump[] = {&&l0, &&l1, &&l2, &&l3, &&l4, &&l5, &&l6};
+    s32 v = 0;
+    for (int n = 0; n < 3; n++) {
+        if ((u32)k > 6) return v + 99;
+        goto *jump[k];
+l0:     v += a + b; k = 3; continue;
+l1:     v ^= a * b; k = 5; continue;
+l2:     v -= a; k = 0; continue;
+l3:     v += (s32)main_mix((u32)v, (u32)b); k = 6; continue;
+l4:     v = ~v; k = 1; continue;
+l5:     v += b >> 3; k = 7; continue;
+l6:     v <<= 1; k = 2;
+    }
+    return v;
+}
+/* reached only through the table */
+static u32 op_add(u32 x) { return x + seeds[x % 6]; }
+static u32 op_count(u32 x) { while (x > 7) { x -= 5; counter++; } return counter + x; }
+static u32 op_cells(u32 x) { cells[x % 40] += x; return cells[(x * 7) % 40]; }
+static u32 op_main(u32 x) { return main_mix(x, main_table[x & 3]) + SMALL_READ(); }
+static u32 (*const ops[])(u32) = {op_add, op_count, op_cells, op_main};
+
+u32 module_run(u32 *out)
+{
+    u32 n = 0;
+    for (s32 k = -1; k < 8; k++) out[n++] = (u32)pick(k, k * 1000 - 77, 12345 - k);
+    for (u32 i = 0; i < 24; i++) out[n++] = ops[i & 3](i * 13 + 5);
+    main_value += n;
+    out[n++] = counter;
+    return n;
+}

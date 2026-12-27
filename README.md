@@ -14,7 +14,8 @@ O jogo **ainda não aparece na tela**: não há gráficos nem som. Hoje o result
 - [x] CPU: Broadway → C, com testes contra o PowerPC do qemu
 - [x] Sistema: threads, interrupções, tempo, disco e NAND (testado com um programa próprio, não com o jogo)
 - [x] Do `.wbfs` à pasta pronta com um `.bat`
-- [ ] Recompilar o `main.dol` real e tratar o que aparecer
+- [x] Recompilar o `main.dol` real: no console, o SDK do Wii inicia (OS, NAND, disco, vídeo)
+- [x] Recompilar os módulos `.rso` que o jogo carrega do disco (testado com um módulo próprio)
 - [ ] Boot até o `main` do jogo
 - [ ] Gráficos: GX → Xenos (vértices, texturas, TEV)
 - [ ] Áudio, controles, saves
@@ -53,6 +54,8 @@ python3 tests/run_tests.py
 - Cada função do jogo vira `void f_XXXXXXXX(Ctx *c)`; o estado da CPU fica em `Ctx` (`runtime/ppc_rt.h`).
 - MEM1 e MEM2 ficam em um bloco de 96 MB. Registradores de hardware e *locked cache* vão para um caminho à parte.
 - `bctr` vira `switch`: os alvos são as palavras das seções de dados que apontam para dentro da função.
+- Módulos `.rso` (`recomp/rso.py`) são carregados em um endereço que só se sabe na hora: o C soma a base, e lê da memória
+  o que o ligador do próprio jogo escreveu nas instruções.
 - `--replace arquivo.txt` troca funções por versões do host (`hle_<nome>`); a original continua como `orig_<nome>`.
 - O escalonador, os mutexes, os alarmes e a fila do disco são os do próprio jogo, recompilados. O host troca só o que
   toca o hardware (`config/replace.txt`): contextos, interrupções, tempo e as chamadas ao IOS.
@@ -63,7 +66,6 @@ python3 tests/run_tests.py
 ## Limites conhecidos
 
 - `fres`, `frsqrte` e as versões *paired* dão o valor exato, não a estimativa de 12 bits do Wii.
-- Formas que registram overflow (`addo`...) e ponto flutuante com `.` não são traduzidas.
 - Os registradores de hardware só guardam o que é escrito, salvo os poucos em que o código espera.
 - Controles, rede e áudio não têm dispositivo: o jogo recebe "não existe".
 - Os registradores ficam na memória; mantê-los em variáveis locais é o próximo ganho de desempenho.

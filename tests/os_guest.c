@@ -195,6 +195,10 @@ void guest_main(void)
     for (int i = 0; i < 0x1800; i++) sum = sum * 33 + buf[i];
     say_num("read ", cb_result); say_num("arg ", cb_arg); say_num("sum ", sum);
     say_num("bad read ", (u32)IOS_Ioctl(di, 0x71, cmd, 32, (void *)0x817FFFF0, 0x1800));
+    cmd[1] = 0x20; cmd[2] = 0x460A0000;  /* past the end of the disc, as the SDK tries when it starts */
+    say_num("past the end ", (u32)IOS_Ioctl(di, 0x8D, cmd, 32, buf, 0x20));
+    IOS_Ioctl(di, 0xE0, cmd, 32, buf, 0x20);
+    say_num("error ", *(u32 *)buf);
     IOS_Close(di);
 
     s32 fs = IOS_Open("/dev/fs", 0);

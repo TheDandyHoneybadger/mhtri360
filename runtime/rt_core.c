@@ -43,15 +43,61 @@ int rt_load_image(const char *path)
     return ok;
 }
 
-void rt_call(Ctx *c, uint32_t addr)
+/* The last function that starts at or before addr; its table and the table's base in *base */
+static const RtFunc *find(uint32_t addr, uint32_t *base)
 {
+    const RtFunc *t = rt_funcs;
     uint32_t lo = 0, hi = rt_func_count;
+    *base = 0;
+    for (uint32_t i = 0; i < rt_module_count; i++) {
+        const RtModule *m = &rt_modules[i];
+        if (m->base && addr - m->base < m->code_end) { t = m->funcs; hi = m->func_count; *base = m->base; break; }
+    }
     while (lo < hi) {
         uint32_t mid = (lo + hi) / 2;
-        if (rt_funcs[mid].addr < addr) lo = mid + 1; else hi = mid;
+        if (t[mid].addr <= addr - *base) lo = mid + 1; else hi = mid;
     }
-    if (lo == rt_func_count || rt_funcs[lo].addr != addr) rt_fault(c, "call to an address without a function", addr);
-    rt_funcs[lo].fn(c);
+    return lo ? &t[lo - 1] : NULL;
+}
+
+/* Guest threads take turns, so these aren't written by two at once */
+enum { RECENT = 2048 };
+static struct { uint32_t addr; void (*fn)(Ctx *); } recent[RECENT];
+
+void rt_call(Ctx *c, uint32_t addr)
+{
+    unsigned k = (addr >> 2) % RECENT;
+    if (__builtin_expect(recent[k].addr != addr || !addr, 0)) {
+        uint32_t base;
+        const RtFunc *f = find(addr, &base);
+        if (!f || f->addr + base != addr) rt_fault(c, "call to an address without a function", addr);
+        recent[k].addr = addr;
+        recent[k].fn = f->fn;
+    }
+    recent[k].fn(c);
+}
+
+void rt_module_loaded(uint32_t at)
+{
+    char name[64];
+    uint32_t p = rt_r32(at + 0x10), size = rt_r32(at + 0x14), n = 0;
+    for (uint32_t i = 0; i < size && rt_r8(p + i); i++) { /* what follows the last separator */
+        char ch = (char)rt_r8(p + i);
+        if (ch == '\\' || ch == '/') n = 0;
+        else if (n < sizeof name - 1) name[n++] = ch;
+    }
+    name[n] = 0;
+    RtModule *m = NULL;
+    for (uint32_t i = 0; i < rt_module_count; i++)
+        if (!strcmp(rt_modules[i].name, name)) m = &rt_modules[i];
+    memset(recent, 0, sizeof recent);
+    rt_log("[module] %s at %08X%s\n", name, at, m ? "" : ": it was not recompiled");
+    if (!m) return;
+    for (uint32_t i = 0; i < rt_module_count; i++) { /* what was there is gone */
+        RtModule *o = &rt_modules[i];
+        if (o->base && o->base < at + m->code_end && at < o->base + o->code_end) o->base = 0;
+    }
+    m->base = at;
 }
 
 const char *rt_name(uint32_t addr)
@@ -59,12 +105,9 @@ const char *rt_name(uint32_t addr)
     static char text[8][96];
     static unsigned turn;
     char *s = text[turn++ & 7];
-    uint32_t lo = 0, hi = rt_func_count;
-    while (lo < hi) { /* the last function that starts at or before addr */
-        uint32_t mid = (lo + hi) / 2;
-        if (rt_funcs[mid].addr <= addr) lo = mid + 1; else hi = mid;
-    }
-    if (lo) snprintf(s, sizeof text[0], "%08X %s+0x%X", addr, rt_funcs[lo - 1].name, addr - rt_funcs[lo - 1].addr);
+    uint32_t base;
+    const RtFunc *f = find(addr, &base);
+    if (f) snprintf(s, sizeof text[0], "%08X %s+0x%X", addr, f->name, addr - base - f->addr);
     else snprintf(s, sizeof text[0], "%08X", addr);
     return s;
 }
