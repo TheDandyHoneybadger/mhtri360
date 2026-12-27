@@ -1,0 +1,12 @@
+#!/bin/sh
+# The console's C compiler proper, tried again when it breaks by itself: a crash of GCC (status 4) or a signal (over 128),
+# never an error in the code (1). The last try hardly collects garbage, which is where a crash was seen.
+"@REAL_CC1@" "$@"; r=$?
+[ $r -eq 4 ] || [ $r -gt 128 ] || exit $r
+echo "O GCC quebrou sozinho (codigo $r); tentando de novo..." >&2
+sleep 1
+"@REAL_CC1@" "$@"; r=$?
+[ $r -eq 4 ] || [ $r -gt 128 ] || exit $r
+echo "O GCC quebrou de novo (codigo $r); ultima tentativa, sem a coleta de lixo dele..." >&2
+sleep 1
+exec "@REAL_CC1@" "$@" --param ggc-min-expand=1000 --param ggc-min-heapsize=1500000

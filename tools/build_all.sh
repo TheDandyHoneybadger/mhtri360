@@ -109,7 +109,10 @@ make -C "$XSDK" -j "$JOBS" TOOLCHAIN="$XGCC/bin/powerpc-xsdk-elf-" build/libxsdk
 
 step "7/7 Compilando o .xex"
 cmake -S "$SRC" -B "$WORK/x360" -G Ninja -DGEN="$GEN" -DCMAKE_TOOLCHAIN_FILE="$XSDK/cmake/xsdk.cmake" -DXSDK_TOOLCHAIN="$XGCC" >/dev/null
-cmake --build "$WORK/x360" -j "$JOBS"
+cmake --build "$WORK/x360" -j "$JOBS" || {
+	echo "Parou; tentando de novo o que faltou, um arquivo por vez"
+	cmake --build "$WORK/x360" -j 1
+}
 cp "$WORK/x360/mhtri360.xex" "$OUT/"
 
 printf '\n\033[1;32mPRONTO: %s\033[0m\n' "$OUT"

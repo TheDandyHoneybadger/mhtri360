@@ -26,9 +26,11 @@ if(XSDK)
 	set_source_files_properties(runtime/gx_fifo.c PROPERTIES COMPILE_OPTIONS "-O3;-Wno-psabi")
 	target_compile_definitions(mhtri360 PRIVATE MHTRI360_XENON) # the toolchain has no macro of its own for the console
 	target_include_directories(mhtri360 PRIVATE "${CMAKE_CURRENT_LIST_DIR}/runtime" "${XSDK_SOURCE}") # gpu_private.h: the kernel's swap
-	# GCC looks for its assembler in -B's folder first
+	# GCC looks for its assembler and its compiler proper in -B's folder first
 	execute_process(COMMAND "${CMAKE_C_COMPILER}" -print-prog-name=as OUTPUT_VARIABLE REAL_AS OUTPUT_STRIP_TRAILING_WHITESPACE)
 	configure_file(tools/xenia_as.sh.in "${CMAKE_BINARY_DIR}/as/as" @ONLY NEWLINE_STYLE UNIX FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+	execute_process(COMMAND "${CMAKE_C_COMPILER}" -print-prog-name=cc1 OUTPUT_VARIABLE REAL_CC1 OUTPUT_STRIP_TRAILING_WHITESPACE)
+	configure_file(tools/cc1.sh.in "${CMAKE_BINARY_DIR}/as/cc1" @ONLY NEWLINE_STYLE UNIX FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
 	target_compile_options(mhtri360 PRIVATE "-B${CMAKE_BINARY_DIR}/as/")
 	xsdk_add_xex(mhtri360 NAME "mhtri360")
 else()
