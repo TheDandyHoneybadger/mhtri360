@@ -457,12 +457,11 @@ static void many_shaders(void) /* the features that random colours don't reach, 
 
 int main(int argc, char **argv)
 {
-    keep = argc > 1 ? argv[1] : NULL;
+    keep = argc > 1 && strcmp(argv[1], "-") ? argv[1] : NULL; /* a second argument: with threads for the vertices */
     rt_mem = calloc(1, 96u << 20);
     for (int i = 0; i < 32; i++) scales[i] = 1.f / (float)(1u << i);
-    vertex_data = malloc(MAX_WORDS * 4);
-    index_data = malloc((MAX_INDICES + 3) * 2);
-    if (!rt_mem || !gpu_init()) { printf("no OpenGL here: skipped\n"); return 77; }
+    gpu_direct = 1;                          /* the pixels are read back between draws */
+    if (!rt_mem || !start_jobs(argc > 2 ? 2 : 0) || !gpu_init()) { printf("no OpenGL here: skipped\n"); return 77; }
     scale_y = (float)GPU_HEIGHT / 456;
     random_tev();
     drawing();
@@ -472,7 +471,7 @@ int main(int argc, char **argv)
     indirect();
     buttons();
     many_shaders();
-    check("every shader was made", !count.failed);
+    check("every shader was made", !gpu_failures());
     check("OpenGL has no errors", glGetError() == GL_NO_ERROR);
     printf("%d shader pairs, %d failures\n", made, failures);
     return failures != 0;

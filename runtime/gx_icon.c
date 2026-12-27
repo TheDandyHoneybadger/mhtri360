@@ -34,6 +34,6 @@ GpuTexture *gx_icon(int icon)
         }
         t[y][x][3] = (uint8_t)(covered(r - 30) * 255 + .5f);
     }
-    if ((made[icon] = gpu_texture(GPU_RGBA8, SIDE, SIDE, 1))) gpu_texture_level(made[icon], 0, t, SIDE * 4);
+    if ((made[icon] = gpu_texture(GPU_RGBA8, SIDE, SIDE, 1))) gpu_texture_level(made[icon], 0, t, SIDE * 4, sizeof t);
     return made[icon];
 }

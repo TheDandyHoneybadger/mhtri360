@@ -47,6 +47,7 @@ PPCHalt
 THPVideoDecode
 
 # the glow over a scene, a wide screen, and the buttons that the game shows (runtime/game.c)
+glare_filter_draw
 glare_filter_capture
 GXDrawDone
 @GXSetTexCopySrc
@@ -55,6 +56,7 @@ GXDrawDone
 @GXInvalidateTexAll
 SCGetAspectRatio
 get_option_cfg__FUc
+get_arena_cfg__FUcUc
 draw_sprite__FRC10_SPR_DATA_PC10_mh_ivec2_
 put_button_icon_tex__FsssUlUcUcUs
 

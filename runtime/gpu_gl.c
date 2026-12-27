@@ -16,11 +16,10 @@
 
 struct GpuTexture { GLuint id; int format; uint32_t width, height; };
 struct GpuProgram { GLuint id, vao; uint32_t stride; };
-enum { ROOM = 4 << 20 };
+const uint32_t dev_texture_bytes = sizeof(GpuTexture), dev_program_bytes = sizeof(GpuProgram);
 static GLuint fbo, color, depth, blocks[2], buffer;
-static uint32_t *room;
 
-int gpu_init(void)
+int dev_init(void)
 {
     EGLDisplay dpy = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
     const EGLint want[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_SURFACE_TYPE, 0, EGL_NONE};
@@ -52,32 +51,31 @@ int gpu_init(void)
     glEnable(GL_SCISSOR_TEST);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    room = malloc(ROOM);
-    return room != NULL;
+    return 1;
 }
+volatile uint32_t *dev_memory(uint32_t bytes) { return malloc(bytes); }
+uint32_t dev_fence(void) { return 0; } /* OpenGL copies what it is given */
+void dev_wait(uint32_t f) { (void)f; }
 
-GpuTexture *gpu_texture(int format, uint32_t width, uint32_t height, uint32_t levels)
+void dev_texture(GpuTexture *t, int format, uint32_t width, uint32_t height, uint32_t levels)
 {
     static const GLenum formats[] = {GL_RGBA8, GL_R8, GL_COMPRESSED_RGBA_S3TC_DXT1_EXT};
-    GpuTexture *t = calloc(1, sizeof *t);
-    if (!t) return NULL;
     t->format = format;
     t->width = width;
     t->height = height;
     glCreateTextures(GL_TEXTURE_2D, 1, &t->id);
     glTextureStorage2D(t->id, (GLsizei)levels, formats[format], (GLsizei)width, (GLsizei)height);
     if (format == GPU_R8) { const GLint r[4] = {GL_RED, GL_RED, GL_RED, GL_RED}; glTextureParameteriv(t->id, GL_TEXTURE_SWIZZLE_RGBA, r); }
-    return t;
 }
-void gpu_texture_level(GpuTexture *t, uint32_t level, const void *data, uint32_t row_bytes)
+void dev_texture_level(GpuTexture *t, uint32_t level, const void *data, uint32_t row_bytes)
 {
     GLsizei w = t->width >> level ? (GLsizei)(t->width >> level) : 1, h = t->height >> level ? (GLsizei)(t->height >> level) : 1;
     if (t->format == GPU_DXT1)
         glCompressedTextureSubImage2D(t->id, (GLint)level, 0, 0, w, h, GL_COMPRESSED_RGBA_S3TC_DXT1_EXT, (GLsizei)row_bytes * ((h + 3) / 4), data);
     else glTextureSubImage2D(t->id, (GLint)level, 0, 0, w, h, t->format == GPU_R8 ? GL_RED : GL_RGBA, GL_UNSIGNED_BYTE, data);
 }
-void gpu_texture_free(GpuTexture *t) { glDeleteTextures(1, &t->id); free(t); }
-GpuTexture *gpu_copy_texture(uint32_t rows) { return gpu_texture(GPU_RGBA8, GPU_WIDTH, rows, 1); }
+void dev_texture_free(GpuTexture *t) { glDeleteTextures(1, &t->id); }
+void dev_copy_texture(GpuTexture *t, uint32_t rows) { dev_texture(t, GPU_RGBA8, GPU_WIDTH, rows, 1); }
 
 static GLuint shader(GLenum kind, const uint32_t *words, uint32_t n)
 {
@@ -90,19 +88,17 @@ static GLuint shader(GLenum kind, const uint32_t *words, uint32_t n)
     if (!ok) { glGetShaderInfoLog(s, sizeof log, NULL, log); rt_log("[gpu] a shader wasn't compiled: %s\n", log); }
     return ok ? s : 0;
 }
-GpuProgram *gpu_program(const uint32_t *vs, uint32_t vs_words, const uint32_t *ps, uint32_t ps_words, const GpuAttr *attrs, uint32_t count, uint32_t stride_words)
+int dev_program(GpuProgram *p, const uint32_t *vs, uint32_t vs_words, const uint32_t *ps, uint32_t ps_words, const GpuAttr *attrs, uint32_t count, uint32_t stride_words)
 {
     GLuint v = shader(GL_VERTEX_SHADER, vs, vs_words), f = shader(GL_FRAGMENT_SHADER, ps, ps_words);
-    GpuProgram *p = v && f ? calloc(1, sizeof *p) : NULL;
     GLint ok = 0;
-    if (!p) return NULL;
+    if (!v || !f) return 0;
     p->id = glCreateProgram();
-    p->stride = stride_words * 4;
     glAttachShader(p->id, v);
     glAttachShader(p->id, f);
     glLinkProgram(p->id);
     glGetProgramiv(p->id, GL_LINK_STATUS, &ok);
-    if (!ok) { char log[1024] = ""; glGetProgramInfoLog(p->id, sizeof log, NULL, log); rt_log("[gpu] shaders weren't linked: %s\n", log); return NULL; }
+    if (!ok) { char log[1024] = ""; glGetProgramInfoLog(p->id, sizeof log, NULL, log); rt_log("[gpu] shaders weren't linked: %s\n", log); return 0; }
     glCreateVertexArrays(1, &p->vao);
     for (uint32_t i = 0; i < count; i++) {
         int f_ = attrs[i].format;
@@ -111,10 +107,9 @@ GpuProgram *gpu_program(const uint32_t *vs, uint32_t vs_words, const uint32_t *p
                                   f_ == ATTR_COLOR, attrs[i].offset_words * 4u);
         glVertexArrayAttribBinding(p->vao, attrs[i].location, 0);
     }
-    return p;
+    p->stride = stride_words * 4;            /* it is whole */
+    return 1;
 }
-
-volatile uint32_t *gpu_room(uint32_t words) { return words * 4 <= ROOM ? room : NULL; }
 
 static GLenum factor(uint32_t f, int source, int opaque)
 {
@@ -125,11 +120,12 @@ static GLenum factor(uint32_t f, int source, int opaque)
 }
 static void enable(GLenum what, int on) { if (on) glEnable(what); else glDisable(what); }
 
-void gpu_draw(const GpuDraw *d)
+void dev_draw(const GpuDraw *d)
 {
     static const GLenum funcs[] = {GL_NEVER, GL_LESS, GL_EQUAL, GL_LEQUAL, GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS};
     static const GLenum wraps[] = {GL_CLAMP_TO_EDGE, GL_REPEAT, GL_MIRRORED_REPEAT, GL_CLAMP_TO_EDGE};
     uint32_t bytes = (uint32_t)((const char *)d->indices - (const char *)d->vertices);
+    if (!d->program->stride) return;
     glUseProgram(d->program->id);
     glNamedBufferSubData(blocks[0], 0, d->vs_count * 16, d->vs_const);
     glNamedBufferSubData(blocks[1], 0, d->ps_count * 16, d->ps_const);
@@ -144,6 +140,7 @@ void gpu_draw(const GpuDraw *d)
                                                              : (d->tex[i].linear ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST);
         glTextureParameteri(t, GL_TEXTURE_MAG_FILTER, mag);
         glTextureParameteri(t, GL_TEXTURE_MIN_FILTER, min);
+        glTextureParameterf(t, GL_TEXTURE_MAX_ANISOTROPY, d->tex[i].mip && d->tex[i].linear ? 8 : 1);
         glTextureParameteri(t, GL_TEXTURE_WRAP_S, (GLint)wraps[d->tex[i].wrap_s]);
         glTextureParameteri(t, GL_TEXTURE_WRAP_T, (GLint)wraps[d->tex[i].wrap_t]);
         glBindTextureUnit(2 + i, t);
@@ -165,7 +162,7 @@ void gpu_draw(const GpuDraw *d)
     glDrawElements(d->primitive == 0 ? GL_TRIANGLES : d->primitive == 1 ? GL_LINES : GL_POINTS, (GLsizei)d->index_count, GL_UNSIGNED_SHORT, (const char *)0 + bytes);
 }
 
-void gpu_copy(GpuTexture *to, int x, int y, int width, int height)
+void dev_copy(GpuTexture *to, int x, int y, int width, int height)
 {
     glCopyImageSubData(color, GL_TEXTURE_2D, 0, x, y, 0, to->id, GL_TEXTURE_2D, 0, x, y, 0, width, height, 1);
 }
@@ -185,7 +182,7 @@ static void save(const char *path) /* at half size */
     fclose(f);
 }
 
-void gpu_present(uint32_t argb, float clear_depth, int clear_color, int clear_z)
+void dev_present(uint32_t argb, float clear_depth, int clear_color, int clear_z)
 {
     static uint32_t pictures;
     static time_t last;

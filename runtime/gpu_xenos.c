@@ -21,13 +21,13 @@ struct GpuProgram {
 
 /* ---- memory ----
  * Textures are in 4 KB pages of one pool: xsdk's own allocations come in 64 KB ones, and most textures are small. */
-enum { POOL_PAGES = 18432, PENDING = 4096, BLOCKS = 6, BLOCK_BYTES = 4 << 20 };
-static volatile uint32_t *pool, *ring;
+enum { POOL_PAGES = 18432, PENDING = 4096 };
+const uint32_t dev_texture_bytes = sizeof(GpuTexture), dev_program_bytes = sizeof(GpuProgram);
+static volatile uint32_t *pool;
 static uint8_t taken[POOL_PAGES];
 static uint32_t next_page, pool_pages = POOL_PAGES;
 static struct { uint32_t page, pages, fence; } pending[PENDING];
 static uint32_t pending_head, pending_tail, unfenced;   /* those from unfenced on wait for the next fence */
-static uint32_t block, block_at, block_fence[BLOCKS];
 static int fresh = 1;                                   /* after a resolve every state is to be set again */
 
 /* Where the display's registers aren't there, as in Xenia, pictures are shown by the kernel's swap alone */
@@ -75,7 +75,11 @@ static int find_pages(uint32_t n, uint32_t *at)
     return 0;
 }
 
-int gpu_init(void)
+volatile uint32_t *dev_memory(uint32_t bytes) { return xsdk_gpu_alloc(bytes); }
+uint32_t dev_fence(void) { return mark(); }
+void dev_wait(uint32_t f) { while (xsdk_gpu_wait(f, 1000) < 0) rt_log("[gpu] the GPU is a second behind\n"); }
+
+int dev_init(void)
 {
     uint32_t w = 0, h = 0;
     NTSTATUS s = xsdk_gpu_open();
@@ -88,26 +92,23 @@ int gpu_init(void)
         w = GPU_WIDTH;
         h = GPU_HEIGHT;
     }
-    ring = xsdk_gpu_alloc(BLOCKS * (uint32_t)BLOCK_BYTES);
     while (!(pool = xsdk_gpu_alloc(pool_pages * 4096u)) && pool_pages > 4096) pool_pages -= 2048; /* it has to be in one piece */
-    if (!pool || !ring) { rt_log("[gpu] no memory for textures and vertices\n"); return 0; }
+    if (!pool) { rt_log("[gpu] no memory for textures\n"); return 0; }
     xsdk_gpu_set_resolve_clears(false, false);
     rt_log("[gpu] Xenos, %ux%u, %u MB for textures\n", (unsigned)w, (unsigned)h, (unsigned)(pool_pages / 256));
     return 1;
 }
 
 /* ---- textures ---- */
-GpuTexture *gpu_texture(int format, uint32_t width, uint32_t height, uint32_t levels)
+void dev_texture(GpuTexture *t, int format, uint32_t width, uint32_t height, uint32_t levels)
 {
     static const uint32_t formats[] = {XSDK_FORMAT_R8G8B8A8, XSDK_FORMAT_R8, XSDK_FORMAT_DXT1};
     static const uint32_t red[4] = {XSDK_CHANNEL_RED, XSDK_CHANNEL_RED, XSDK_CHANNEL_RED, XSDK_CHANNEL_RED};
-    GpuTexture *t = calloc(1, sizeof *t);
-    if (!t) return NULL;
-    if (xsdk_texture_init(&t->t, formats[format], width, height, levels, true) < 0) { free(t); return NULL; }
+    if (xsdk_texture_init(&t->t, formats[format], width, height, levels, true) < 0) return;
     t->pages = (t->t.size_bytes + 4095) / 4096;
     release_done(0);
     for (int tries = 0; !find_pages(t->pages, &t->page); tries++) {
-        if (tries == 3) { free(t); return NULL; }
+        if (tries == 3) { static int said; if (!said++) rt_log("[gpu] no room left for textures\n"); t->pages = 0; return; }
         mark();
         release_done(1);
     }
@@ -115,29 +116,28 @@ GpuTexture *gpu_texture(int format, uint32_t width, uint32_t height, uint32_t le
     xsdk_texture_attach(&t->t, pool + t->page * 1024);
     t->serial = ++serials;
     if (format == GPU_R8) xsdk_texture_swizzle(&t->t, red);
-    return t;
 }
-void gpu_texture_level(GpuTexture *t, uint32_t level, const void *data, uint32_t row_bytes)
+void dev_texture_level(GpuTexture *t, uint32_t level, const void *data, uint32_t row_bytes)
 {
+    if (!t->serial) return;
     xsdk_texture_upload(&t->t, level, data, row_bytes);
     if (level + 1 == t->t.levels) xsdk_gpu_invalidate(t->t.address, t->t.size_bytes);
 }
-void gpu_texture_free(GpuTexture *t)
+void dev_texture_free(GpuTexture *t)
 {
-    if (!t->pages) { mark(); (void)xsdk_gpu_wait(xsdk_gpu_fence(), 1000); xsdk_texture_free(&t->t); free(t); return; }
+    if (!t->serial) return;
+    if (!t->pages) { mark(); (void)xsdk_gpu_wait(xsdk_gpu_fence(), 1000); xsdk_texture_free(&t->t); return; }
     if (pending_tail - pending_head == PENDING) { mark(); release_done(1); }
     if (pending_tail - pending_head < PENDING) {
         pending[pending_tail % PENDING].page = t->page;
         pending[pending_tail++ % PENDING].pages = t->pages;
     }
-    free(t);
 }
-GpuTexture *gpu_copy_texture(uint32_t rows)
+void dev_copy_texture(GpuTexture *t, uint32_t rows)
 {
-    GpuTexture *t = calloc(1, sizeof *t);
-    if (t && xsdk_texture_create(&t->t, XSDK_FORMAT_A8R8G8B8, GPU_WIDTH, rows, 1, true) < 0) { free(t); t = NULL; }
-    if (t) { t->serial = ++serials; xsdk_texture_base_at_corner(&t->t); }
-    return t;
+    if (xsdk_texture_create(&t->t, XSDK_FORMAT_A8R8G8B8, GPU_WIDTH, rows, 1, true) < 0) { rt_log("[gpu] no memory for a copy\n"); return; }
+    t->serial = ++serials;
+    xsdk_texture_base_at_corner(&t->t);
 }
 
 /* ---- shaders ---- */
@@ -171,15 +171,13 @@ static int compile(const uint32_t *words, uint32_t count, XsdkShader *shader, Gp
     return ok;
 }
 
-GpuProgram *gpu_program(const uint32_t *vs, uint32_t vs_words, const uint32_t *ps, uint32_t ps_words, const GpuAttr *attrs, uint32_t count, uint32_t stride_words)
+int dev_program(GpuProgram *p, const uint32_t *vs, uint32_t vs_words, const uint32_t *ps, uint32_t ps_words, const GpuAttr *attrs, uint32_t count, uint32_t stride_words)
 {
     static const uint32_t formats[] = {XSDK_VERTEX_FLOAT2, XSDK_VERTEX_FLOAT3, XSDK_VERTEX_UBYTE4N, XSDK_VERTEX_UBYTE4};
-    GpuProgram *p = calloc(1, sizeof *p);
     XsdkVertexElement e[15] = {0};
     uint32_t stride = stride_words * 4;
-    if (!p) return NULL;
     memset(p->slot, -1, sizeof p->slot);
-    if (!compile(vs, vs_words, &p->vs, p, 0) || !compile(ps, ps_words, &p->ps, p, 1)) { free(p); return NULL; }
+    if (!compile(vs, vs_words, &p->vs, p, 0) || !compile(ps, ps_words, &p->ps, p, 1)) return 0;
     for (uint32_t i = 0; i < count; i++) {
         uint32_t l = attrs[i].location;
         e[i].usage = l == 0 ? XSDK_USAGE_POSITION : l == 1 ? XSDK_USAGE_COLOR : XSDK_USAGE_TEXCOORD;
@@ -188,26 +186,12 @@ GpuProgram *gpu_program(const uint32_t *vs, uint32_t vs_words, const uint32_t *p
         e[i].offset_bytes = attrs[i].offset_words * 4u;
     }
     NTSTATUS s = xsdk_shader_set_vertex_layout(&p->vs, e, count, &stride);
-    if (s < 0) { rt_log("[gpu] a vertex layout was refused: %08X\n", (unsigned)s); free(p); return NULL; }
-    p->stride = stride;
-    return p;
+    if (s < 0) { rt_log("[gpu] a vertex layout was refused: %08X\n", (unsigned)s); return 0; }
+    p->stride = stride;                      /* it is whole */
+    return 1;
 }
 
 /* ---- draws ---- */
-volatile uint32_t *gpu_room(uint32_t words)
-{
-    uint32_t bytes = (words * 4 + 255) & ~255u;  /* no two draws share a cache line */
-    if (block_at + bytes > BLOCK_BYTES) {
-        block_fence[block] = mark();
-        block = (block + 1) % BLOCKS;
-        block_at = 0;
-        if (block_fence[block]) while (xsdk_gpu_wait(block_fence[block], 1000) < 0) rt_log("[gpu] the GPU is a second behind\n");
-    }
-    volatile uint32_t *p = ring + (block * BLOCK_BYTES + block_at) / 4;
-    block_at += bytes;
-    return p;
-}
-
 static uint32_t shadow[2][256][4];                         /* the constants the GPU has */
 static uint8_t shadow_set[2][256];
 static inline __attribute__((optimize("no-strict-aliasing"))) int same(const uint32_t *a, const float *f)
@@ -245,12 +229,13 @@ static uint32_t factor(uint32_t f, int source, int alpha, int opaque)
     }
 }
 
-void gpu_draw(const GpuDraw *d)
+void dev_draw(const GpuDraw *d)
 {
     static GpuDraw old;                                 /* what the GPU was last told */
     static struct { uint32_t serial, key; } slots[8];
     static const uint32_t primitives[] = {XSDK_PRIMITIVE_TRIANGLE_LIST, XSDK_PRIMITIVE_LINE_LIST, XSDK_PRIMITIVE_POINT_LIST};
     int all = fresh;
+    if (!d->program->stride) return;
     if (all) {
         xsdk_gpu_set_target_at(GPU_WIDTH, GPU_ROWS, 0, xsdk_gpu_target_tiles(GPU_WIDTH, GPU_ROWS));
         memset(slots, 0, sizeof slots);
@@ -300,13 +285,15 @@ void gpu_draw(const GpuDraw *d)
         if (slot < 0 || slot >= 8 || !(d->tex_mask >> i & 1)) continue;
         uint32_t key = 1u | d->tex[i].wrap_s << 1 | d->tex[i].wrap_t << 3 | d->tex[i].linear << 5 | d->tex[i].mip << 6;
         GpuTexture *t = d->tex[i].texture;
+        if (!t->serial) continue;
         if (slots[slot].serial == t->serial && slots[slot].key == key) continue;
         static XsdkSamplerState samplers[256];
         static uint8_t made[256];
         if (!made[key]) {
             static const uint32_t wraps[] = {XSDK_ADDRESS_CLAMP, XSDK_ADDRESS_WRAP, XSDK_ADDRESS_MIRROR, XSDK_ADDRESS_CLAMP};
             XsdkSampler s = {.mag_filter = d->tex[i].linear, .min_filter = d->tex[i].linear, .mip_filter = d->tex[i].mip == 2,
-                             .address_u = wraps[d->tex[i].wrap_s], .address_v = wraps[d->tex[i].wrap_t], .level_count = d->tex[i].mip ? 0 : 1};
+                             .address_u = wraps[d->tex[i].wrap_s], .address_v = wraps[d->tex[i].wrap_t], .level_count = d->tex[i].mip ? 0 : 1,
+                             .max_anisotropy = d->tex[i].mip && d->tex[i].linear ? 8 : 0}; /* the ground, sharp as it goes away */
             xsdk_texture_sampler_state(&samplers[key], &s);
             made[key] = 1;
         }
@@ -321,15 +308,16 @@ void gpu_draw(const GpuDraw *d)
     old = *d;
 }
 
-void gpu_copy(GpuTexture *to, int x, int y, int width, int height)
+void dev_copy(GpuTexture *to, int x, int y, int width, int height)
 {
+    if (!to->serial) return;
     if (fresh) xsdk_gpu_set_target_at(GPU_WIDTH, GPU_ROWS, 0, xsdk_gpu_target_tiles(GPU_WIDTH, GPU_ROWS));
     xsdk_gpu_set_resolve_clears(false, false);
     xsdk_gpu_resolve_texture_rect(&to->t, (uint32_t)x, (uint32_t)y, (uint32_t)width, (uint32_t)height, 0);
     fresh = 1;
 }
 
-void gpu_present(uint32_t clear_argb, float clear_depth, int clear_color, int clear_z)
+void dev_present(uint32_t clear_argb, float clear_depth, int clear_color, int clear_z)
 {
     uint32_t address, n = front_at % FRONTS;
     if (fresh) xsdk_gpu_set_target_at(GPU_WIDTH, GPU_ROWS, 0, xsdk_gpu_target_tiles(GPU_WIDTH, GPU_ROWS));

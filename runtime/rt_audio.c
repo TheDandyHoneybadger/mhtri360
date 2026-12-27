@@ -102,6 +102,7 @@ static void *speakers(void *arg)
     int filling = 1;
     (void)arg;
     (void)xsdk_thread_move(5);
+    (void)xsdk_thread_set_priority(XSDK_CURRENT_THREAD, 2, NULL); /* the renderer's work there can wait */
     NTSTATUS s = xsdk_audio_open(0);
     if (s < 0) { rt_log("[sound] can't open the speakers: %08X\n", (unsigned)s); return NULL; }
     for (;;) {

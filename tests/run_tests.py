@@ -33,7 +33,7 @@ from emit import simple  # noqa: E402
 PPC = "powerpc-linux-gnu-"
 QEMU = ["qemu-ppc", "-cpu", "7447a"]
 GUEST = ["-fno-asynchronous-unwind-tables", "-mcpu=750", "-ffreestanding", "-fno-pic", "-fno-builtin", "-fno-jump-tables"]
-CORE = [ROOT / "runtime" / f"{n}.c" for n in ("rt_core", "rt_hw", "gx_fifo", "gx_shader", "gx_texture", "gx_icon", "rt_audio", "ax_mix", "gpu_none")]
+CORE = [ROOT / "runtime" / f"{n}.c" for n in ("rt_core", "rt_hw", "gx_fifo", "gx_shader", "gx_texture", "gx_icon", "gpu_queue", "rt_audio", "ax_mix", "gpu_none")]
 ALONE = ROOT / "tests/alone.c"
 WARN = ["-O2", "-Wall", "-Werror", "-Wno-unused-label", "-Wno-psabi", f"-I{ROOT / 'runtime'}"]
 HOSTS = {"x86": (["gcc", "-ffp-contract=off"], []),
@@ -397,6 +397,7 @@ size 80060
 greys 0
 wide 1
 buttons 21
+arena 201
 buttons 10
 no pad 1
 pad 0
@@ -486,6 +487,8 @@ def test_system(d: Path, rng: random.Random) -> None:
             if (disc / "folhas.txt").read_text() != "8: 189,52 215,78 as 64x64\n8: 10,20 30,40 as 64x64\n" or \
                     (disc / "folha_008.bmp").read_bytes()[54:] != b"@" * (256 * 256 * 3):
                 raise SystemExit("the sheets kept to find the buttons are wrong")
+            if "[drawing] 51: 10,20 30,40 of 256x256\n" + 20 * f"    |{20 * ':'}\n" not in out:
+                raise SystemExit(f"the guides' buttons aren't in the log:\n{out}")
             print("system: the guest's picture, its glow and a button, through the GPU")
         sound = disc / "som.wav"
         if host == "x86" and (not sound.exists() or max(sound.read_bytes()[45:4000:2]) != 75):  # the triangle's top, 19200
@@ -503,8 +506,8 @@ def have_opengl(d: Path) -> bool:
 
 def test_graphics(d: Path) -> None:
     exe = d / "gx_test"
-    src = [ROOT / "tests/gx_test.c", ALONE, *(ROOT / "runtime" / f"{n}.c" for n in ("gx_shader", "gx_texture", "gx_icon", "gpu_gl"))]
-    parts = [ALONE, *(ROOT / "runtime" / f"{n}.c" for n in ("gx_shader", "gx_texture", "gx_icon", "gpu_none"))]
+    src = [ROOT / "tests/gx_test.c", ALONE, *(ROOT / "runtime" / f"{n}.c" for n in ("gx_shader", "gx_texture", "gx_icon", "gpu_queue", "gpu_gl"))]
+    parts = [ALONE, *(ROOT / "runtime" / f"{n}.c" for n in ("gx_shader", "gx_texture", "gx_icon", "gpu_queue", "gpu_none"))]
     for name, (cc, emu) in {"x86": HOSTS["x86"], "ppc": HOSTS["ppc"], "ppc with vectors": ([PPC + "gcc", "-static", "-ffp-contract=off", "-mcpu=7400", "-maltivec"], QEMU)}.items():
         run(*cc, "-std=gnu17", *WARN, "-Wno-psabi", "-o", d / "vertex_test", ROOT / "tests/vertex_test.c", *parts, "-lm", "-lpthread")
         print(f"graphics ({name}): {run(*emu, d / 'vertex_test').strip()}, as one number at a time")
@@ -512,13 +515,14 @@ def test_graphics(d: Path) -> None:
         print("graphics: SKIPPED, no OpenGL to build with (libegl-dev, libgl-dev)")
         return
     run("gcc", "-std=gnu17", "-O1", *WARN, f"-I{ROOT / 'runtime'}", "-o", exe, *src, "-lEGL", "-lGL", "-lm")
-    r = subprocess.run([exe], capture_output=True, text=True)
-    if r.returncode == 77:
-        print("graphics: SKIPPED, no OpenGL 4.5 here")
-    elif r.returncode:
-        raise SystemExit(f"graphics: {r.stdout}{r.stderr}")
-    else:
-        print(f"graphics: {r.stdout.splitlines()[-1]}")
+    for how, args in (("alone", []), ("with two threads for the vertices", ["-", "2"])):
+        r = subprocess.run([exe, *args], capture_output=True, text=True, timeout=300)
+        if r.returncode == 77:
+            print("graphics: SKIPPED, no OpenGL 4.5 here")
+        elif r.returncode:
+            raise SystemExit(f"graphics, {how}: {r.stdout}{r.stderr}")
+        else:
+            print(f"graphics, {how}: {r.stdout.splitlines()[-1]}")
 
 
 def test_sound(d: Path) -> None:

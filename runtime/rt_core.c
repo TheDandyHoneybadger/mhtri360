@@ -3,6 +3,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 uint8_t *rt_mem;
 int rt_poll_count = RT_POLL_EVERY;
@@ -17,6 +18,23 @@ void rt_log(const char *format, ...)
     vprintf(format, ap);
     va_end(ap);
     fflush(stdout);
+}
+
+/* A sleep, however short, takes up to a millisecond on the console, and what threads here wait for is mostly closer */
+void rt_rest(uint32_t *since)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    uint32_t now = ((uint32_t)t.tv_sec * 1000000u + (uint32_t)t.tv_nsec / 1000) | 1;
+    if (!*since) *since = now;
+    if (now - *since < 150) {
+#if defined MHTRI360_XENON
+        for (int i = 0; i < 8; i++) __asm__ volatile("or 31,31,31"); /* 16 cycles for the core's other thread */
+#endif
+        return;
+    }
+    t = (struct timespec){0, 100000};
+    nanosleep(&t, NULL);
 }
 
 int rt_init(void)

@@ -231,10 +231,12 @@ void rt_poll(Ctx *c)
     else if (rt_vi_due()) interrupt(c, INT_VI);
     else any = 0;
     if (!any && !rt_r32(CURRENT_THREAD) && rt_r32(CURRENT_CONTEXT)) { /* idle: leave the CPU to the host */
+        static uint32_t since;
         struct timespec t = {0, 200000};
         uint64_t from = rt_time_base();
         int behind = gx_busy();
-        nanosleep(&t, NULL);
+        if (behind) rt_rest(&since);         /* soon over */
+        else { nanosleep(&t, NULL); since = 0; }
         uint32_t us = (uint32_t)((rt_time_base() - from) * 4 / 243);
         rt_idle_us += us;
         if (behind) rt_renderer_wait_us += us;

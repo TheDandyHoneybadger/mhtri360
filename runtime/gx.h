@@ -31,12 +31,15 @@ typedef struct {
     int scissor[4];                                 /* x, y, width, height */
     uint8_t primitive;                              /* 0 triangles, 1 lines, 2 points */
     const void *vertices, *indices;                 /* from gpu_room */
+    const volatile uint32_t *wait;                  /* unless NULL, they are written once this is wait_for or more */
+    uint32_t wait_for;
     uint32_t vertex_bytes, index_count;
 } GpuDraw;
 
+/* What the renderer calls; gpu_queue.c does it all later, in order, on the GPU's thread */
 int gpu_init(void);
 GpuTexture *gpu_texture(int format, uint32_t width, uint32_t height, uint32_t levels);
-void gpu_texture_level(GpuTexture *t, uint32_t level, const void *data, uint32_t row_bytes); /* rows of texels or blocks */
+void gpu_texture_level(GpuTexture *t, uint32_t level, const void *data, uint32_t row_bytes, uint32_t bytes); /* rows of texels or blocks */
 void gpu_texture_free(GpuTexture *t);               /* once the GPU is done with it */
 GpuProgram *gpu_program(const uint32_t *vs, uint32_t vs_words, const uint32_t *ps, uint32_t ps_words,
                         const GpuAttr *attrs, uint32_t count, uint32_t stride_words);
@@ -46,6 +49,25 @@ void gpu_draw(const GpuDraw *d);
 GpuTexture *gpu_copy_texture(uint32_t rows);        /* GPU_WIDTH wide, for gpu_copy */
 void gpu_copy(GpuTexture *to, int x, int y, int width, int height); /* the target's rectangle to the same texels */
 void gpu_present(uint32_t clear_argb, float clear_depth, int clear_color, int clear_z); /* shows the picture */
+void gpu_times(uint32_t *busy, uint32_t *showing);  /* us of the GPU's thread since the start, but for its rests */
+uint32_t gpu_failures(void);                        /* shaders that couldn't be made */
+extern int gpu_direct;
+
+/* What each GPU does. The structures are the queue's to make, all zeroes; one that couldn't be filled draws nothing */
+extern const uint32_t dev_texture_bytes, dev_program_bytes;
+int dev_init(void);
+volatile uint32_t *dev_memory(uint32_t bytes);      /* for gpu_room */
+uint32_t dev_fence(void);
+void dev_wait(uint32_t fence);                      /* until the GPU is done with what came before it */
+void dev_texture(GpuTexture *t, int format, uint32_t width, uint32_t height, uint32_t levels);
+void dev_texture_level(GpuTexture *t, uint32_t level, const void *data, uint32_t row_bytes);
+void dev_texture_free(GpuTexture *t);
+int dev_program(GpuProgram *p, const uint32_t *vs, uint32_t vs_words, const uint32_t *ps, uint32_t ps_words,
+                 const GpuAttr *attrs, uint32_t count, uint32_t stride_words);
+void dev_copy_texture(GpuTexture *t, uint32_t rows);
+void dev_draw(const GpuDraw *d);
+void dev_copy(GpuTexture *to, int x, int y, int width, int height);
+void dev_present(uint32_t clear_argb, float clear_depth, int clear_color, int clear_z);
 
 /* ---- shaders from the Wii's state ----
  * Equal keys give equal shaders; whoever fills one starts from zeroes and leaves what doesn't matter at zero. */
@@ -117,6 +139,7 @@ GpuTexture *gx_texture_copy_target(uint32_t addr, uint32_t rows);
 void gx_texture_frame(void);
 void gx_texture_changed(void);
 void gx_palettes_changed(void);
+void gx_texture_part(const GxTexture *t, const uint32_t what[3]); /* in the log, as characters */
 void gx_texture_sheet(const GxTexture *t, uint32_t slot); /* keeps a picture of it, for whoever looks for the buttons in it */
 
 /* gx_icon.c */

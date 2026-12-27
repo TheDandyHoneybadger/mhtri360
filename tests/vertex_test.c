@@ -35,7 +35,9 @@ int main(void)
     static uint8_t stream[8192];
     int cases = 0;
     rt_mem = calloc(1, RT_MEM_SIZE);
-    vertex_data = malloc(4096 * 4);
+    static uint32_t out[4096];
+    static Job job;
+    if (!start_jobs(0)) return 1;
     for (int i = 0; i < 32; i++) scales[i] = 1.f / (float)(1u << i);
     for (uint32_t i = 0; i < 0x1800000; i++) rt_mem[i] = (uint8_t)rnd();
     for (int t = 0; t < 4000; t++) {
@@ -50,10 +52,12 @@ int main(void)
         cp[0x30] = rnd() & 63;
         for (uint32_t i = 0; i < sizeof stream; i++) stream[i] = (uint8_t)rnd();
         vertex_format(0);
-        batch.words = rnd() & 3;                 /* each alignment */
-        uint32_t *o = vertex_data + batch.words;
+        uint32_t *o = out + (rnd() & 3);         /* each alignment */
         const uint8_t *p = stream + (rnd() & 15);
-        vertices(p, n);
+        describe(&job);
+        sources_used = 0;
+        add_sources();
+        uint32_t *stop = vertices(&job, sources[0], p, n, o);
         for (uint32_t v = 0; v < n; v++) {
             uint8_t m[12] = {(uint8_t)cp[0x30]};
             for (int i = 0; i < 9; i++) if (mats >> i & 1) m[i] = *p++ & 63;
@@ -78,7 +82,7 @@ int main(void)
                 if (o[words] != want[i] && a != b && !(a != a && b != b)) { printf("case %d, vertex %u, word %u: %08X, not %08X\n", t, v, i, o[words], want[i]); return 1; }
             }
         }
-        if (batch.words != words + (uint32_t)(o - vertex_data)) { printf("case %d: %u words\n", t, batch.words); return 1; }
+        if (stop != o + words || words != n * fmt.stride) { printf("case %d: %u words\n", t, (unsigned)(stop - o)); return 1; }
         cases++;
     }
     printf("%d vertex formats\n", cases);

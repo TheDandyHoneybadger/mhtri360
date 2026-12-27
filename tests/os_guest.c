@@ -156,7 +156,10 @@ STUB void glare_filter_capture(Glare *g) /* the game's loop over the pixels, whi
     for (u16 y = 0; y < g->h * 2; y++)
         for (u16 x = 0; x < g->w * 2; x++) { u32 v = 0; GXPeekARGB(x, y, &v); greys++; GXPokeARGB(x, y, v); }
 }
-typedef struct { u32 pad[2]; short w, h; u32 pad2; u8 pad3[2], slot, pad4; short uv[4]; u32 color; } Sprite;
+static u32 glares;
+STUB void glare_filter_draw(u8 *enable) { glares = glares * 10 + *enable; } /* without brilho.txt it sees 0 */
+typedef struct { u32 pad[2]; short w, h; u32 pad2; u8 pad3[2], slot, pad4; short uv[4]; u32 color, anim; } Sprite;
+static Sprite table[420];                    /* the game's, which says where the guides' buttons are */
 static u8 sheet[256 * 256] __attribute__((aligned(32)));
 STUB void draw_sprite__FRC10_SPR_DATA_PC10_mh_ivec2_(const Sprite *s, const int *at) /* a part of a grey sheet */
 {
@@ -176,6 +179,7 @@ STUB void draw_sprite__FRC10_SPR_DATA_PC10_mh_ivec2_(const Sprite *s, const int 
 }
 static u8 options[36];
 STUB u8 get_option_cfg__FUc(u8 i) { return options[i]; }
+STUB u8 get_arena_cfg__FUcUc(u8 player, u8 i) { (void)player; return options[i]; }
 STUB u32 option_cfg_eq_ck(u8 player, u8 i, u8 v) { (void)player; return get_option_cfg__FUc(i) == v ? 1 : 0; }
 
 static void picture(void) /* the left half red, the right half green, by indexed 16-bit positions */
@@ -192,9 +196,14 @@ static void picture(void) /* the left half red, the right half green, by indexed
     FIFO8 = 0x80; FIFO16 = 8;
     for (int i = 0; i < 8; i++) { FIFO8 = (u8)i; FIFO32 = i < 4 ? 0xFF0000FF : 0x00FF00FF; }
     static Glare g = {.to = 5, .shift = 1, .w = 40, .h = 30, .dark = 100, .bright = 180, .dark_by = .5f, .bright_by = .25f};
+    static u8 enable = 1;
+    glare_filter_draw(&enable);
+    glares = glares * 10 + enable;
     glare_filter_capture(&g);
     made = (u32)g.made_w * 1000 + g.made_h;
     static const Sprite sprites[2] = {{.w = 64, .h = 64, .slot = 8, .uv = {189, 52, 215, 78}}, {.w = 64, .h = 64, .slot = 8, .uv = {10, 20, 30, 40}}};
+    table[0x33].slot = 8; table[0x33].uv[0] = 10; table[0x33].uv[1] = 20; table[0x33].uv[2] = 30; table[0x33].uv[3] = 40;
+    *(volatile u32 *)0x80794B80 = (u32)table;
     static const int places[2][2] = {{400, 200}, {500, 200}};
     for (int i = 0; i < 2; i++) draw_sprite__FRC10_SPR_DATA_PC10_mh_ivec2_(&sprites[i], places[i]); /* the first is a button */
     bp(0x52000000 | 1 << 14 | 1 << 11);
@@ -306,6 +315,7 @@ void guest_main(void)
     say_num("greys ", greys);
     say_num("wide ", SCGetAspectRatio());
     say_num("buttons ", get_option_cfg__FUc(7) * 10u + option_cfg_eq_ck(0, 7, 0)); /* the Classic's shown, and it rumbles */
+    say_num("arena ", get_arena_cfg__FUcUc(0, 7) * 100u + glares);
     options[7] = 1;
     say_num("buttons ", get_option_cfg__FUc(7) * 10u + option_cfg_eq_ck(0, 7, 0) + get_option_cfg__FUc(6));
     static u8 samples_[10][0x36] __attribute__((aligned(4)));

@@ -77,6 +77,14 @@ static int read_fst(const uint8_t *fst, uint32_t size)
     return 1;
 }
 
+int rt_option(const char *name) /* a file of that name beside the game, whatever is in it */
+{
+    char path[512];
+    FILE *f = snprintf(path, sizeof path, "%s/%s.txt", root, name) < (int)sizeof path ? fopen(path, "rb") : NULL;
+    if (f) fclose(f);
+    return f != NULL;
+}
+
 int rt_disc_open(const char *dir)
 {
     uint32_t size = 0, fst_size = 0;

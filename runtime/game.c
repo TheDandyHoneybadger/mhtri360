@@ -3,9 +3,11 @@
 #include <setjmp.h>
 #include <stdio.h>
 
+void orig_glare_filter_draw(Ctx *c);
 void orig_glare_filter_capture(Ctx *c);
 void orig_GXDrawDone(Ctx *c);
 void orig_get_option_cfg__FUc(Ctx *c);
+void orig_get_arena_cfg__FUcUc(Ctx *c);
 void orig_put_button_icon_tex__FsssUlUcUcUs(Ctx *c);
 void orig_draw_sprite__FRC10_SPR_DATA_PC10_mh_ivec2_(Ctx *c);
 void guest_GXSetTexCopySrc(Ctx *c);
@@ -16,6 +18,18 @@ void guest_GXInvalidateTexAll(Ctx *c);
 static void bp(uint32_t r, uint32_t v) { gx_write(0x61, 1); gx_write(r << 24 | (v & 0xFFFFFF), 4); }
 
 /* ---- the glow over a scene ----
+ * The game lays a small copy of the picture, stretched, over the whole of it. On a Wii's 456 rows that is a soft light;
+ * on 720 it is a blur that doubles every edge. So it is drawn only with a file brilho.txt in the game's folder. */
+void hle_glare_filter_draw(Ctx *c)
+{
+    static int wanted = -1;
+    uint32_t p = c->r[3], on = rt_r8(p);
+    if (wanted < 0) wanted = rt_option("brilho");
+    if (!wanted) rt_w8(p, 0);
+    orig_glare_filter_draw(c);               /* it also keeps the picture that the pause shows */
+    if (!wanted) rt_w8(p, (uint8_t)on);
+}
+/* With it, this:
  * glare_filter_capture shrinks the picture, waits for the GPU, turns every pixel of the small one into its darkened
  * brightness with reads and writes of the frame buffer, and copies the result. Here the frame buffer is the GPU's, which
  * does that step instead: commands 0x70 to 0x73 of gx_fifo.c. So the original is left where it would wait, which also
@@ -76,6 +90,13 @@ void hle_get_option_cfg__FUc(Ctx *c)
     if (option == 7 && !c->r[3] && !strstr(rt_name(from), "option_cfg_eq_ck")) c->r[3] = 2;
 }
 
+void hle_get_arena_cfg__FUcUc(Ctx *c) /* (player, option): the same in the arena */
+{
+    uint32_t option = c->r[4] & 255, from = c->lr;
+    orig_get_arena_cfg__FUcUc(c);
+    if (option == 7 && !c->r[3] && !strstr(rt_name(from), "option_cfg_eq_ck")) c->r[3] = 2;
+}
+
 /* The drawings of those buttons are parts of sheets that the game draws its sprites from, by a slot and two corners.
  * Those known here are drawn with one of gx_icon.c's instead: commands 0x74 to 0x76 of gx_fifo.c. */
 static const struct { uint8_t slot, icon; int16_t u0, v0, u1, v1; } drawings[] = {
@@ -93,6 +114,32 @@ static int button(uint32_t slot, const int16_t uv[4])
 enum { PARTS = 2048 };
 static struct { uint16_t slot; int16_t uv[4], w, h; } parts[PARTS];
 static uint32_t part_count, parts_told;
+static void show(const int16_t uv[4], uint32_t id) /* puts a part of the next draw's sheet in the log */
+{
+    static int shown;
+    if (shown++ >= 200) return;
+    bp(0x75, (uint32_t)uv[0] | (uint32_t)uv[1] << 12);
+    bp(0x76, (uint32_t)uv[2] | (uint32_t)uv[3] << 12);
+    bp(0x78, id);
+}
+/* The guides' buttons, by their numbers in the game's table of sprites: whatever sheet they are in is worth a look */
+static int guides(uint32_t slot, int first)
+{
+    static const uint16_t ids[] = {0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x38, 0x4A, 0x4B, 0x4C, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 418, 419};
+    enum { SPRITES = 0x80794B80, SPRITE_BYTES = 0x24 };
+    uint32_t table = rt_r32(SPRITES);
+    int found = 0;
+    if (!rt_is_ram(table)) return 0;
+    for (uint32_t i = 0; i < sizeof ids / sizeof *ids; i++) {
+        uint32_t p = table + ids[i] * (uint32_t)SPRITE_BYTES;
+        if (rt_r8(p + 0x12) != slot) continue;
+        int16_t uv[4];
+        for (uint32_t k = 0; k < 4; k++) uv[k] = (int16_t)rt_r16(p + 0x14 + 2 * k);
+        found = 1;
+        if (first) show(uv, ids[i]);
+    }
+    return found;
+}
 static void note(uint32_t slot, const int16_t uv[4], int w, int h)
 {
     static uint16_t table[2 * PARTS];        /* 1 + an index */
@@ -112,6 +159,10 @@ static void note(uint32_t slot, const int16_t uv[4], int w, int h)
     parts[part_count].w = (int16_t)w;
     parts[part_count].h = (int16_t)h;
     table[i % (2 * PARTS)] = (uint16_t)(part_count + 1);
+    static uint8_t looked[256];
+    int first = slot < 256 && !looked[slot];
+    if (slot < 256) looked[slot] = 1;
+    if (guides(slot, first) && w >= 12 && w <= 64 && h >= 12 && h <= 64) show(uv, 0);
     __atomic_store_n(&part_count, part_count + 1, __ATOMIC_RELEASE);
 }
 void game_report(void)

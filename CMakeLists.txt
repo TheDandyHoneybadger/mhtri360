@@ -13,7 +13,7 @@ if(NOT GAME)
 	message(FATAL_ERROR "no generated code in ${GEN}: run recomp/recomp.py first")
 endif()
 add_executable(mhtri360 ${GAME} runtime/main.c runtime/rt_core.c runtime/rt_hw.c runtime/rt_ios.c runtime/rt_os.c
-	runtime/rt_pad.c runtime/rt_audio.c runtime/ax_mix.c runtime/thp.c runtime/game.c runtime/gx_fifo.c runtime/gx_shader.c runtime/gx_texture.c runtime/gx_icon.c)
+	runtime/rt_pad.c runtime/rt_audio.c runtime/ax_mix.c runtime/thp.c runtime/game.c runtime/gx_fifo.c runtime/gx_shader.c runtime/gx_texture.c runtime/gx_icon.c runtime/gpu_queue.c)
 target_include_directories(mhtri360 PRIVATE runtime "${GEN}")
 set_target_properties(mhtri360 PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
 # The guest's arithmetic is written out as it was: no fusing of what the game kept apart
@@ -28,7 +28,7 @@ if(XSDK)
 	target_include_directories(mhtri360 PRIVATE "${CMAKE_CURRENT_LIST_DIR}/runtime" "${XSDK_SOURCE}") # gpu_private.h: the kernel's swap
 	# GCC looks for its assembler and its compiler proper in -B's folder first; named after what the assembler does to
 	# the code, so that a change there builds everything again
-	file(MD5 tools/xenia_as.sh.in AS_SUM)
+	file(MD5 "${CMAKE_CURRENT_LIST_DIR}/tools/xenia_as.sh.in" AS_SUM)
 	set(AS_DIR "${CMAKE_BINARY_DIR}/as-${AS_SUM}")
 	execute_process(COMMAND "${CMAKE_C_COMPILER}" -print-prog-name=as OUTPUT_VARIABLE REAL_AS OUTPUT_STRIP_TRAILING_WHITESPACE)
 	configure_file(tools/xenia_as.sh.in "${AS_DIR}/as" @ONLY NEWLINE_STYLE UNIX FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)

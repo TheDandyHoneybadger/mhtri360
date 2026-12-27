@@ -38,7 +38,8 @@ do que o jogo desenhou nesse teste e, em `som.wav`, o primeiro minuto de som. S�
 envie nem distribua.
 
 Botões, pela letra: A, B, X e Y do controle são os do Classic Controller, LB/RB = L/R, LT/RT = ZL/ZR, Start = +,
-Back = −. O jogo mostra na tela os botões do Classic Controller, então as letras que ele pede são as do seu controle.
+Back = −. O brilho que o jogo põe sobre a cena, uma cópia borrada dela, vem desligado, para a imagem ficar nítida: um arquivo
+`brilho.txt`, mesmo vazio, na pasta do jogo o traz de volta. O jogo mostra na tela os botões do Classic Controller, então as letras que ele pede são as do seu controle.
 
 No Linux:
 
@@ -72,7 +73,8 @@ python3 tests/run_tests.py
   `nand_teste`.
 - Gráficos: `runtime/gx_fifo.c` lê, em uma thread própria, os comandos que o jogo manda ao GX, inclusive as *display
   lists*. `gx_shader.c` escreve em SPIR-V um shader para cada combinação de luzes, coordenadas e TEV, e no console o xsdk
-  o compila na primeira vez que aparece. `gpu_xenos.c` desenha em 1280x720 na GPU do Xbox 360; `gpu_gl.c` faz o mesmo no
+  o compila na primeira vez que aparece. Os vértices são decodificados por mais duas threads, e outra
+  (`gpu_queue.c`) entrega os desenhos à GPU; o jogo só espera até a memória dele ter sido lida. `gpu_xenos.c` desenha em 1280x720 na GPU do Xbox 360; `gpu_gl.c` faz o mesmo no
   PC, para testes e capturas. Não há renderização por software no console.
 - Som: a biblioteca AX do jogo manda ao DSP uma lista de comandos a cada 3 ms. `runtime/ax_mix.c` a executa em outro
   núcleo, e `rt_audio.c` leva o resultado às caixas de som. O jogo só recebe o aviso do DSP quando a lista termina.
@@ -81,9 +83,10 @@ python3 tests/run_tests.py
   o jogo é avisado de que a tela é 16:9 e usa a câmera e o layout que já tem para ela; e os botões mostrados são os do
   Classic Controller. Os que estão na tabela `drawings` saem com o desenho do Xbox 360 (`runtime/gx_icon.c`); por
   enquanto, só o A.
+- No teste no PC e no Xenia, o log também traz, em linhas `[drawing]`, o desenho dos botões que aparecem na tela.
 - Para achar os outros botões, o teste no PC (em `capturas`) e o Xenia (em `cache\folhas`) guardam as folhas de sprites
   que o jogo usa, `folha_*`, e a lista das partes desenhadas, `folhas.txt`. O console não grava nada disso.
-- A linha `[time]` do log diz quanto o jogo e o renderizador levam por quadro.
+- A linha `[time]` do log diz quanto o jogo, o renderizador e a thread da GPU levam por quadro.
 - Vídeos: `runtime/thp.c` decodifica os quadros THP com vetores, no lugar do decodificador do SDK.
 - Acesso a endereço inválido vai para o log (`[wrong]`, com as chamadas até ali) e o jogo segue.
 - Instrução sem tradução para com uma mensagem. O primeiro uso de cada registrador de hardware vai para o log.

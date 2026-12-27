@@ -184,8 +184,9 @@ int gx_texture(const GxTexture *t, GxTextureUse *use)
                 int kind = gx_texture_decode(t->format, w, ht, from, t->palette, t->palette_format, scratch);
                 uint32_t row = kind == GPU_DXT1 ? (w + 3) / 4 * 8 : kind == GPU_R8 ? w : 4 * w;
                 if (!e->texture && !(e->texture = gpu_texture(kind, t->width, t->height, t->levels))) return 0;
-                gpu_texture_level(e->texture, l, scratch, row);
-                e->bytes += row * (kind == GPU_DXT1 ? (ht + 3) / 4 : ht);
+                uint32_t size = row * (kind == GPU_DXT1 ? (ht + 3) / 4 : ht);
+                gpu_texture_level(e->texture, l, scratch, row, size);
+                e->bytes += size;
                 from += gx_texture_bytes(t->format, w, ht);
             }
             held += e->bytes;
@@ -194,6 +195,44 @@ int gx_texture(const GxTexture *t, GxTextureUse *use)
     }
     use->texture = e->texture;
     return use->texture != NULL;
+}
+
+static void texel(int kind, uint32_t w, uint32_t x, uint32_t y, uint8_t c[4]) /* of what is in scratch */
+{
+    if (kind == GPU_R8) { memset(c, scratch[y * w + x], 3); c[3] = 255; }
+    else if (kind == GPU_RGBA8) memcpy(c, scratch + 4 * (y * w + x), 4);
+    else {
+        uint16_t e[4];
+        memcpy(e, scratch + (y / 4 * ((w + 3) / 4) + x / 4) * 8, 8);
+        uint32_t i = (uint32_t)e[2 + (y & 3) / 2] >> (8 * (y & 1) + 2 * (x & 3)) & 3;
+        uint8_t a[4], z[4];
+        texel16(a, e[0], 1);
+        texel16(z, e[1], 1);
+        for (int k = 0; k < 4; k++)
+            c[k] = i == 0 ? a[k] : i == 1 ? z[k] : e[0] > e[1] ? (uint8_t)((i == 2 ? 2 * a[k] + z[k] : a[k] + 2 * z[k]) / 3) : i == 2 ? (uint8_t)((a[k] + z[k]) / 2) : 0;
+    }
+}
+
+void gx_texture_part(const GxTexture *t, const uint32_t what[3])
+{
+    uint32_t w = t->width, h = t->height, x0 = what[0] & 0xFFF, y0 = what[0] >> 12 & 0xFFF, x1 = what[1] & 0xFFF, y1 = what[1] >> 12 & 0xFFF;
+    char text[72 * 64 + 1];
+    uint32_t n = 0;
+    if (x1 > w || y1 > h || x0 >= x1 || y0 >= y1 || x1 - x0 > 64 || y1 - y0 > 64) return;
+    if (!total(t) || w > MAX_SIDE || h > MAX_SIDE || !rt_range(0x80000000u | t->addr, total(t))) return;
+    int kind = gx_texture_decode(t->format, w, h, rt_ptr(0x80000000u | t->addr), t->palette, t->palette_format, scratch);
+    for (uint32_t y = y0; y < y1; y++) {
+        memcpy(text + n, "    |", 5);
+        n += 5;
+        for (uint32_t x = x0; x < x1; x++) {
+            uint8_t c[4];
+            texel(kind, w, x, y, c);
+            text[n++] = " .:-=+*#%@"[(uint32_t)(c[0] * 77 + c[1] * 151 + c[2] * 28) * c[3] / (256 * 255) * 10 / 256];
+        }
+        text[n++] = '\n';
+    }
+    text[n] = 0;
+    rt_log("[drawing] %u: %u,%u %u,%u of %ux%u\n%s", what[2], x0, y0, x1, y1, w, h, text);
 }
 
 void gx_texture_sheet(const GxTexture *t, uint32_t slot) /* as a .bmp, over grey */
@@ -212,18 +251,7 @@ void gx_texture_sheet(const GxTexture *t, uint32_t slot) /* as a .bmp, over grey
         for (uint32_t y = h; y--;) {
             for (uint32_t x = 0; x < w; x++) {
                 uint8_t c[4];
-                if (kind == GPU_R8) { memset(c, scratch[y * w + x], 3); c[3] = 255; }
-                else if (kind == GPU_RGBA8) memcpy(c, scratch + 4 * (y * w + x), 4);
-                else {
-                    uint16_t e[4];
-                    memcpy(e, scratch + (y / 4 * ((w + 3) / 4) + x / 4) * 8, 8);
-                    uint32_t i = (uint32_t)e[2 + (y & 3) / 2] >> (8 * (y & 1) + 2 * (x & 3)) & 3;
-                    uint8_t a[4], z[4];
-                    texel16(a, e[0], 1);
-                    texel16(z, e[1], 1);
-                    for (int k = 0; k < 4; k++)
-                        c[k] = i == 0 ? a[k] : i == 1 ? z[k] : e[0] > e[1] ? (uint8_t)((i == 2 ? 2 * a[k] + z[k] : a[k] + 2 * z[k]) / 3) : i == 2 ? (uint8_t)((a[k] + z[k]) / 2) : 0;
-                }
+                texel(kind, w, x, y, c);
                 for (int k = 0; k < 3; k++) line[3 * x + 2 - (uint32_t)k] = (uint8_t)((c[k] * c[3] + 128 * (255 - c[3])) / 255);
             }
             fwrite(line, 1, row, f);
