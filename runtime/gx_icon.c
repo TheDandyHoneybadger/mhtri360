@@ -1,5 +1,10 @@
 /* The Xbox 360 pad's buttons, drawn here so that no picture has to come with the program. They look like gow360's. */
 #include "gx.h"
+#ifdef MHTRI360_ICONS
+#include "icones.h" /* tools/icones.py: own[], the pictures that whoever builds this chose */
+#else
+static const uint8_t *const own[ICON_COUNT];
+#endif
 
 enum { SIDE = 64 };
 typedef struct { float x0, y0, x1, y1; } Line;
@@ -72,7 +77,8 @@ GpuTexture *gx_icon(int icon)
     if (icon <= 0 || icon >= ICON_COUNT) return NULL;
     if (made[icon]) return made[icon];
     uint32_t rows = icon < ICON_LB ? SIDE : 48;
-    if (icon < ICON_LB) round_button(t, letters[icon], colors[icon]); else shoulder(t, letters[icon]);
+    if (own[icon]) memcpy(t, own[icon], rows * SIDE * 4);
+    else if (icon < ICON_LB) round_button(t, letters[icon], colors[icon]); else shoulder(t, letters[icon]);
     if ((made[icon] = gpu_texture(GPU_RGBA8, SIDE, rows, 1))) gpu_texture_level(made[icon], 0, t, SIDE * 4, rows * SIDE * 4);
     return made[icon];
 }

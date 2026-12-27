@@ -1,0 +1,6 @@
+Coloque aqui os seus ícones de botões, em .png, e rode o mhtri360.bat de novo.
+
+O nome do arquivo termina com o botão: A, B, X, Y, LB, RB, Start ou Back.
+Exemplos: "360 A.png", "360_LB.png", "ButtonIcon-Xbox360-Start.png".
+
+Botão sem arquivo aqui sai com o desenho do próprio port.

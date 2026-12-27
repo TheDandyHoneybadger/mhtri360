@@ -15,6 +15,10 @@ endif()
 add_executable(mhtri360 ${GAME} runtime/main.c runtime/rt_core.c runtime/rt_hw.c runtime/rt_ios.c runtime/rt_os.c
 	runtime/rt_pad.c runtime/rt_audio.c runtime/ax_mix.c runtime/thp.c runtime/game.c runtime/gx_fifo.c runtime/gx_shader.c runtime/gx_texture.c runtime/gx_icon.c runtime/gpu_queue.c)
 target_include_directories(mhtri360 PRIVATE runtime "${GEN}")
+set(ICONS "" CACHE PATH "Where tools/icones.py wrote icones.h, if it did")
+if(ICONS)
+	set_source_files_properties(runtime/gx_icon.c PROPERTIES COMPILE_DEFINITIONS MHTRI360_ICONS INCLUDE_DIRECTORIES "${ICONS}")
+endif()
 set_target_properties(mhtri360 PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
 # The guest's arithmetic is written out as it was: no fusing of what the game kept apart
 target_compile_options(mhtri360 PRIVATE -ffp-contract=off -Wall -Wno-unused-label)

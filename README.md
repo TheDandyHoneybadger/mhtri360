@@ -41,6 +41,9 @@ Botões, pela letra: A, B, X e Y do controle são os do Classic Controller, LB/R
 Back = −. O brilho que o jogo põe sobre a cena, uma cópia borrada dela, vem desligado, para a imagem ficar nítida: um arquivo
 `brilho.txt`, mesmo vazio, na pasta do jogo o traz de volta. O jogo mostra na tela os botões do Classic Controller, então as letras que ele pede são as do seu controle.
 
+Para usar os seus próprios ícones de botões, coloque os `.png` na pasta `botoes` (o `LEIA-ME.txt` dela diz os nomes) e
+rode o `.bat` de novo.
+
 No Linux:
 
 ```bash

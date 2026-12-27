@@ -66,9 +66,11 @@ if [ "$(cat "$GEN/.stamp" 2>/dev/null || true)" != "$STAMP" ]; then
 	echo "$STAMP" >"$GEN/.stamp"
 fi
 cp "$GEN/image.bin" "$OUT/"
+echo "Botoes da pasta botoes:"
+python3 "$SRC/tools/icones.py" "$SRC/botoes" "$WORK/icones/icones.h"
 
 step "5/7 Teste no PC (90 segundos) -> diagnostico.txt e capturas"
-cmake -S "$SRC" -B "$WORK/pc" -G Ninja -DGEN="$GEN" >/dev/null
+cmake -S "$SRC" -B "$WORK/pc" -G Ninja -DGEN="$GEN" -DICONS="$WORK/icones" >/dev/null
 cmake --build "$WORK/pc" -j "$JOBS"
 rm -rf "$OUT/capturas"
 mkdir -p "$OUT/capturas"
@@ -108,7 +110,7 @@ fi
 make -C "$XSDK" -j "$JOBS" TOOLCHAIN="$XGCC/bin/powerpc-xsdk-elf-" build/libxsdk.a
 
 step "7/7 Compilando o .xex"
-cmake -S "$SRC" -B "$WORK/x360" -G Ninja -DGEN="$GEN" -DCMAKE_TOOLCHAIN_FILE="$XSDK/cmake/xsdk.cmake" -DXSDK_TOOLCHAIN="$XGCC" >/dev/null
+cmake -S "$SRC" -B "$WORK/x360" -G Ninja -DGEN="$GEN" -DICONS="$WORK/icones" -DCMAKE_TOOLCHAIN_FILE="$XSDK/cmake/xsdk.cmake" -DXSDK_TOOLCHAIN="$XGCC" >/dev/null
 cmake --build "$WORK/x360" -j "$JOBS" || {
 	echo "Parou; tentando de novo o que faltou, um arquivo por vez"
 	cmake --build "$WORK/x360" -j 1
