@@ -1,6 +1,7 @@
 /* The controller: the SDK's Wii Remote layer (WPAD) replaced by one that finds an Xbox 360 pad on channel 0 and
  * shows it as a Classic Controller. The game's KPAD library and its own pad code run on top as they are.
- * Buttons go by letter, A to A: the game shows the Classic Controller's (runtime/game.c), so what it says is right. */
+ * Buttons go by place, not by letter: the Classic Controller has A on the right and B below, X above and Y on the left.
+ * runtime/game.c draws the 360's button of the same place where the game shows one of those. */
 #include "rt_sys.h"
 #include <stdlib.h>
 #ifdef MHTRI360_XENON
@@ -29,7 +30,7 @@ static void read_pad(void)
     INPUT_STATE s;
     static uint64_t absent;
     static const struct { uint16_t from, to; } map[] = {{1, CL_UP}, {2, CL_DOWN}, {4, CL_LEFT}, {8, CL_RIGHT}, {0x10, CL_PLUS}, {0x20, CL_MINUS},
-        {0x100, CL_L}, {0x200, CL_R}, {0x1000, CL_A}, {0x2000, CL_B}, {0x4000, CL_X}, {0x8000, CL_Y}};
+        {0x100, CL_L}, {0x200, CL_R}, {0x1000, CL_B}, {0x2000, CL_A}, {0x4000, CL_Y}, {0x8000, CL_X}};
     uint64_t now = rt_time_base();
     if (now >= absent) { /* asking for a pad that isn't there is slow */
         if (XamInputGetState(0, 0, &s)) absent = now + TB_HZ;
@@ -42,7 +43,7 @@ static void read_pad(void)
         }
     }
 #else
-    /* tests: MHTRI360_PRESS=n presses A for a quarter of a second, every n seconds */
+    /* tests: MHTRI360_PRESS=n presses the game's A for a quarter of a second, every n seconds */
     static int every = -1;
     if (every < 0) { const char *e = getenv("MHTRI360_PRESS"); every = e ? atoi(e) : 0; }
     if (every && rt_time_base() % (TB_HZ * (uint64_t)every) < TB_HZ / 4) b = CL_A;

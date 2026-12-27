@@ -37,9 +37,14 @@ O `.bat` usa o WSL e instala o Debian se faltar. Na primeira vez ele compila o G
 do que o jogo desenhou nesse teste e, em `som.wav`, o primeiro minuto de som. São os arquivos a enviar quando algo falhar. O resto da pasta contém o seu jogo: não
 envie nem distribua.
 
-Botões, pela letra: A, B, X e Y do controle são os do Classic Controller, LB/RB = L/R, LT/RT = ZL/ZR, Start = +,
-Back = −. O brilho que o jogo põe sobre a cena, uma cópia borrada dela, vem desligado, para a imagem ficar nítida: um arquivo
-`brilho.txt`, mesmo vazio, na pasta do jogo o traz de volta. O jogo mostra na tela os botões do Classic Controller, então as letras que ele pede são as do seu controle.
+Os botões seguem a posição que têm no Classic Controller, e a tela mostra os do Xbox 360:
+
+| Classic Controller | A | B | X | Y | L | R | ZL | ZR | + | − |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Xbox 360 | B | A | Y | X | LB | RB | LT | RT | Start | Back |
+
+O brilho que o jogo põe sobre a cena, uma cópia borrada dela, vem desligado, para a imagem ficar nítida: um arquivo
+`brilho.txt`, mesmo vazio, na pasta do jogo o traz de volta.
 
 Os ícones de botões são os do Xelu, em `botoes/xelu`. Para usar outros, coloque os `.png` na pasta `botoes` (o
 `LEIA-ME.txt` dela diz os nomes) e rode o `.bat` de novo.
@@ -84,8 +89,8 @@ python3 tests/run_tests.py
 - O controle entra no lugar da biblioteca do Wii Remote (`runtime/rt_pad.c`).
 - `runtime/game.c` ajuda funções do próprio jogo: o brilho sobre a cena, que lia pixels da tela um a um, é feito na GPU;
   o jogo é avisado de que a tela é 16:9 e usa a câmera e o layout que já tem para ela; e os botões mostrados são os do
-  Classic Controller. Os que estão na tabela `drawings` saem como os do Xbox 360: A, B, Y, LB, RB, Start, Back e
-  o direcional. Faltam X, LT e RT. `tools/icones.py` põe os `.png` no programa, e `runtime/gx_icon.c` os entrega à GPU.
+  Classic Controller. Os que estão na tabela `drawings` saem como os do Xbox 360: A, B, X, LB, RB, Start, Back e
+  o direcional. Faltam o Y (o X do Classic Controller), LT e RT. `tools/icones.py` põe os `.png` no programa, e `runtime/gx_icon.c` os entrega à GPU.
 - No teste no PC e no Xenia, o log também traz, em linhas `[drawing]`, o desenho dos botões e, com o
   número 999, a folha inteira deles.
 - Para achar os outros botões, o teste no PC (em `capturas`) e o Xenia (em `cache\folhas`) guardam as folhas de sprites

@@ -102,10 +102,11 @@ enum { SPRITES = 0x80794B80, SPRITE_BYTES = 0x24 }; /* a pointer to the game's t
 /* The drawings of those buttons are parts of sheets that the game draws its sprites from, by a slot and two corners.
  * Those known here are drawn with one of gx_icon.c's instead: commands 0x74 to 0x76 of gx_fifo.c. */
 static const struct { uint8_t icon; int16_t u0, v0, u1, v1; } drawings[] = {
-    {ICON_A, 163, 52, 189, 78}, {ICON_A, 86, 152, 108, 174}, /* the Remote's A */
-    {ICON_A, 189, 52, 215, 78},              /* and the Classic Controller's */
-    {ICON_B, 228, 207, 249, 229},
-    {ICON_Y, 225, 27, 251, 53}, {ICON_Y, 228, 229, 250, 251},
+    /* By place, as rt_pad.c has them: A is the 360's B, B its A, Y its X, and X its Y */
+    {ICON_B, 163, 52, 189, 78}, {ICON_B, 86, 152, 108, 174}, /* the Remote's A */
+    {ICON_B, 189, 52, 215, 78},              /* and the Classic Controller's */
+    {ICON_A, 228, 207, 249, 229},            /* b */
+    {ICON_X, 225, 27, 251, 53}, {ICON_X, 228, 229, 250, 251}, /* y */
     {ICON_LB, 199, 32, 225, 52}, {ICON_RB, 207, 188, 236, 207},
     {ICON_DPAD, 138, 108, 162, 133},
     {ICON_START, 30, 23, 52, 45}, {ICON_BACK, 8, 23, 30, 45},

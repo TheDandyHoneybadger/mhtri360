@@ -482,7 +482,7 @@ def test_system(d: Path, rng: random.Random) -> None:
             if max(abs(v - 19) for v in glow) > 1:  # red's brightness, 76, less half, halved
                 raise SystemExit(f"the game's glow is wrong: {glow!r}")
             at = lambda x, y: tuple(shot.read_bytes()[54 + (359 - y * 360 // 456) * 640 * 3 + 3 * x:][:3])
-            if max(at(424, 235)) < 250 or min(at(424, 235)) < 250 or at(415, 232)[0] > 100 or at(532, 232) != (64, 64, 64):
+            if max(at(424, 235)) < 250 or min(at(424, 235)) < 250 or max(at(415, 232)[:2]) > 100 or at(415, 232)[2] < 150 or at(532, 232) != (64, 64, 64):
                 raise SystemExit(f"the game's button is wrong: {at(424, 235)} {at(415, 232)} {at(532, 232)}")
             if (disc / "folhas.txt").read_text() != "8: 189,52 215,78 as 64x64\n8: 10,20 30,40 as 64x64\n" or \
                     (disc / "folha_008.bmp").read_bytes()[54:] != b"@" * (256 * 256 * 3):
