@@ -26,12 +26,15 @@ if(XSDK)
 	set_source_files_properties(runtime/gx_fifo.c PROPERTIES COMPILE_OPTIONS "-O3;-Wno-psabi")
 	target_compile_definitions(mhtri360 PRIVATE MHTRI360_XENON) # the toolchain has no macro of its own for the console
 	target_include_directories(mhtri360 PRIVATE "${CMAKE_CURRENT_LIST_DIR}/runtime" "${XSDK_SOURCE}") # gpu_private.h: the kernel's swap
-	# GCC looks for its assembler and its compiler proper in -B's folder first
+	# GCC looks for its assembler and its compiler proper in -B's folder first; named after what the assembler does to
+	# the code, so that a change there builds everything again
+	file(MD5 tools/xenia_as.sh.in AS_SUM)
+	set(AS_DIR "${CMAKE_BINARY_DIR}/as-${AS_SUM}")
 	execute_process(COMMAND "${CMAKE_C_COMPILER}" -print-prog-name=as OUTPUT_VARIABLE REAL_AS OUTPUT_STRIP_TRAILING_WHITESPACE)
-	configure_file(tools/xenia_as.sh.in "${CMAKE_BINARY_DIR}/as/as" @ONLY NEWLINE_STYLE UNIX FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+	configure_file(tools/xenia_as.sh.in "${AS_DIR}/as" @ONLY NEWLINE_STYLE UNIX FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
 	execute_process(COMMAND "${CMAKE_C_COMPILER}" -print-prog-name=cc1 OUTPUT_VARIABLE REAL_CC1 OUTPUT_STRIP_TRAILING_WHITESPACE)
-	configure_file(tools/cc1.sh.in "${CMAKE_BINARY_DIR}/as/cc1" @ONLY NEWLINE_STYLE UNIX FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
-	target_compile_options(mhtri360 PRIVATE "-B${CMAKE_BINARY_DIR}/as/")
+	configure_file(tools/cc1.sh.in "${AS_DIR}/cc1" @ONLY NEWLINE_STYLE UNIX FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+	target_compile_options(mhtri360 PRIVATE "-B${AS_DIR}/")
 	xsdk_add_xex(mhtri360 NAME "mhtri360")
 else()
 	if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")

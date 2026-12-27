@@ -17,6 +17,7 @@ import math
 import os
 import random
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -159,6 +160,35 @@ int main(void) {{
         raise SystemExit(f"instructions: {bad} of {cases} cases differ")
     print(f"instructions: {n} forms, {cases} cases the same as qemu's PowerPC")
     return n
+
+
+def test_assembler(d: Path, rng: random.Random) -> None:
+    """What tools/xenia_as.sh.in writes for rldic and mcrf, worked out for every shift and mask, against what they do."""
+    (d / "as").write_text((ROOT / "tools/xenia_as.sh.in").read_text().replace("@REAL_AS@", shutil.which(PPC + "as")))
+    rotl = lambda v, n: (v << n | v >> (64 - n)) & (1 << 64) - 1
+    ones = lambda first, last: sum(1 << 63 - i for i in range(64) if (first <= i <= last if first <= last else i >= first or i <= last))
+    cases = [(sh, mb, dot) for sh in range(64) for mb in range(64) for dot in ("", ".")]
+    (d / "x.s").write_text("".join(f"\trldic{dot} 9,4,{sh},{mb}\n\tli 0,0\n" for sh, mb, dot in cases) + "\tmcrf 1,0\n\tmcrf 6,2\n")
+    run("sh", d / "as", "-mcell", "-many", "-o", d / "x.o", d / "x.s")
+    code = [x.split("\t")[2:] for x in run(PPC + "objdump", "-d", "-Mraw,cell", d / "x.o").splitlines() if x.startswith(" ")]
+    at = 0
+    for sh, mb, dot in cases:
+        values = [rng.getrandbits(64) for _ in range(4)]
+        reg = {"r4": values[:], "r9": [0] * 4}
+        last = ""
+        while code[at][0].startswith("rld"):
+            name, (to, by, n, m) = code[at][0].split()[0], code[at][0].split()[1].split(",")
+            mask = {"rldicl": ones(int(m), 63), "rldicr": ones(0, int(m))}[name.rstrip(".")]
+            reg[to] = [rotl(v, int(n)) & mask for v in reg[by]]
+            last, at = name, at + 1
+        at += 1
+        if reg["r9"] != [rotl(v, sh) & ones(mb, 63 - sh) for v in values] or last.endswith(".") != bool(dot):
+            raise SystemExit(f"the assembler's rldic{dot} with {sh},{mb} is wrong")
+    bit = lambda n: (f"4*cr{n >> 2}+" if n >> 2 else "") + ("lt", "gt", "eq", "so")[n & 3]
+    want = [f"{bit(a + i)},{bit(b + i)},{bit(b + i)}" for a, b in ((4, 0), (24, 8)) for i in range(4)]
+    if [x[0].split() for x in code[at:]] != [["cror", w] for w in want]:
+        raise SystemExit(f"the assembler's mcrf is wrong: {code[at:]}")
+    print(f"assembler: rldic with {len(cases)} shifts and masks, and mcrf")
 
 
 def f32(v: float) -> float:
@@ -599,6 +629,7 @@ def main() -> None:
         if only in ("", "cpu"):
             test_instructions(d, rng)
             test_paired(d, rng)
+            test_assembler(d, rng)
         if only in ("", "code"):
             test_program(d)
             test_module(d)
