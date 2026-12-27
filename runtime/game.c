@@ -107,6 +107,7 @@ static const struct { uint8_t icon; int16_t u0, v0, u1, v1; } drawings[] = {
     {ICON_B, 228, 207, 249, 229},
     {ICON_Y, 225, 27, 251, 53}, {ICON_Y, 228, 229, 250, 251},
     {ICON_LB, 199, 32, 225, 52}, {ICON_RB, 207, 188, 236, 207},
+    {ICON_DPAD, 138, 108, 162, 133},
     {ICON_START, 30, 23, 52, 45}, {ICON_BACK, 8, 23, 30, 45},
 };
 static int near(int a, int b) { return a - b <= 1 && b - a <= 1; } /* the game itself has some a texel apart */

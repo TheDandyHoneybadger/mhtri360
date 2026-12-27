@@ -41,8 +41,8 @@ Botões, pela letra: A, B, X e Y do controle são os do Classic Controller, LB/R
 Back = −. O brilho que o jogo põe sobre a cena, uma cópia borrada dela, vem desligado, para a imagem ficar nítida: um arquivo
 `brilho.txt`, mesmo vazio, na pasta do jogo o traz de volta. O jogo mostra na tela os botões do Classic Controller, então as letras que ele pede são as do seu controle.
 
-Para usar os seus próprios ícones de botões, coloque os `.png` na pasta `botoes` (o `LEIA-ME.txt` dela diz os nomes) e
-rode o `.bat` de novo.
+Os ícones de botões são os do Xelu, em `botoes/xelu`. Para usar outros, coloque os `.png` na pasta `botoes` (o
+`LEIA-ME.txt` dela diz os nomes) e rode o `.bat` de novo.
 
 No Linux:
 
@@ -84,8 +84,8 @@ python3 tests/run_tests.py
 - O controle entra no lugar da biblioteca do Wii Remote (`runtime/rt_pad.c`).
 - `runtime/game.c` ajuda funções do próprio jogo: o brilho sobre a cena, que lia pixels da tela um a um, é feito na GPU;
   o jogo é avisado de que a tela é 16:9 e usa a câmera e o layout que já tem para ela; e os botões mostrados são os do
-  Classic Controller. Os que estão na tabela `drawings` saem com o desenho do Xbox 360 (`runtime/gx_icon.c`, com a
-  aparência dos do gow360): A, B, Y, LB, RB, Start e Back. Faltam X, LT e RT.
+  Classic Controller. Os que estão na tabela `drawings` saem como os do Xbox 360: A, B, Y, LB, RB, Start, Back e
+  o direcional. Faltam X, LT e RT. `tools/icones.py` põe os `.png` no programa, e `runtime/gx_icon.c` os entrega à GPU.
 - No teste no PC e no Xenia, o log também traz, em linhas `[drawing]`, o desenho dos botões e, com o
   número 999, a folha inteira deles.
 - Para achar os outros botões, o teste no PC (em `capturas`) e o Xenia (em `cache\folhas`) guardam as folhas de sprites
@@ -118,6 +118,7 @@ jogo, então lá as imagens passam pelo kernel e os saves ficam em `cache:\nand`
 | --- | --- | --- |
 | `runtime/ax_mix.c` | [NSMBW---Xbox-360-Port](https://github.com/Matherzinho/NSMBW---Xbox-360-Port) (Matherzin / Lil Matt), sobre [NSMBWiicompiled](https://github.com/ral1009/NSMBWiicompiled) e [WiiCompiled](https://github.com/patchzyy/Wiicompiled) | GPL-3.0 |
 | `runtime/dsp_coef.inc` | [Dolphin Emulator](https://github.com/dolphin-emu/dolphin), `Data/Sys/GC/dsp_coef.bin` | GPL-2.0-or-later |
+| `botoes/xelu` | [FREE Controller & Keyboard Prompts](https://thoseawesomeguys.com/prompts/), de Nicolae (Xelu) Berbece | CC0 |
 
 O [xsdk](https://github.com/xenosworks/xsdk) (MIT) e o [mhtri-decomp](https://github.com/InusualZ/mhtri-decomp) (CC0) são
 baixados pelo `.bat` e não fazem parte deste repositório. A licença vale para o código daqui, não para o jogo.

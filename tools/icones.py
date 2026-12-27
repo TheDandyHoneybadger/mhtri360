@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Pictures of the pad's buttons, from a folder of .png files into C for gx_icon.c: icones.py <folder> <out.h>
+"""Pictures of the pad's buttons, from folders of .png files into C for gx_icon.c: icones.py <folder>... <out.h>
 
-A file is known by the end of its name: "360 A.png", "360_LB.png", "ButtonIcon-Xbox360-Start.png" or just "x.png".
+The first folder that has a button gives it. A file is known by the end of its name: "360 A.png", "360_LB.png", "ButtonIcon-Xbox360-Start.png" or just "x.png".
 """
 import re
 import struct
@@ -9,7 +9,7 @@ import sys
 import zlib
 from pathlib import Path
 
-ICONS = ("A", "B", "X", "Y", "START", "BACK", "LB", "RB")
+ICONS = ("A", "B", "X", "Y", "START", "BACK", "LB", "RB", "LT", "RT", "DPAD")
 SIDE = 64
 
 
@@ -96,12 +96,14 @@ def fit(w: int, h: int, px: list, cols: int, rows: int, wide: float, high: float
 
 
 def main() -> None:
-    folder, target = Path(sys.argv[1]), Path(sys.argv[2])
+    target = Path(sys.argv[-1])
     found: dict[str, bytes] = {}
-    for f in sorted(folder.glob("*")) if folder.is_dir() else []:
+    for f in (f for folder in sys.argv[1:-1] for f in sorted(Path(folder).glob("*"))):
         if f.suffix.lower() != ".png":
             continue
         name = re.split(r"[ _-]", f.stem.upper())[-1]
+        if name in found and f.parent != Path(sys.argv[1]):
+            continue
         if name not in ICONS or name in found:
             print(f"  {f.name}: não usado")
             continue

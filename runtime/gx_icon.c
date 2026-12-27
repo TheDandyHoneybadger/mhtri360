@@ -76,7 +76,8 @@ GpuTexture *gx_icon(int icon)
     static uint8_t t[SIDE][SIDE][4];
     if (icon <= 0 || icon >= ICON_COUNT) return NULL;
     if (made[icon]) return made[icon];
-    uint32_t rows = icon < ICON_LB ? SIDE : 48;
+    if (!own[icon] && icon > ICON_RB) return NULL; /* no drawing here: the game's stays */
+    uint32_t rows = icon == ICON_LB || icon == ICON_RB ? 48 : SIDE;
     if (own[icon]) memcpy(t, own[icon], rows * SIDE * 4);
     else if (icon < ICON_LB) round_button(t, letters[icon], colors[icon]); else shoulder(t, letters[icon]);
     if ((made[icon] = gpu_texture(GPU_RGBA8, SIDE, rows, 1))) gpu_texture_level(made[icon], 0, t, SIDE * 4, rows * SIDE * 4);

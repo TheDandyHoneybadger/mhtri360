@@ -143,7 +143,7 @@ void gx_texture_part(const GxTexture *t, const uint32_t what[3]); /* in the log,
 void gx_texture_sheet(const GxTexture *t, uint32_t slot); /* keeps a picture of it, for whoever looks for the buttons in it */
 
 /* gx_icon.c */
-enum { ICON_NONE, ICON_A, ICON_B, ICON_X, ICON_Y, ICON_START, ICON_BACK, ICON_LB, ICON_RB, ICON_COUNT };
+enum { ICON_NONE, ICON_A, ICON_B, ICON_X, ICON_Y, ICON_START, ICON_BACK, ICON_LB, ICON_RB, ICON_LT, ICON_RT, ICON_DPAD, ICON_COUNT };
 GpuTexture *gx_icon(int icon);
 
 /* game.c */

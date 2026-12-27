@@ -66,8 +66,8 @@ if [ "$(cat "$GEN/.stamp" 2>/dev/null || true)" != "$STAMP" ]; then
 	echo "$STAMP" >"$GEN/.stamp"
 fi
 cp "$GEN/image.bin" "$OUT/"
-echo "Botoes da pasta botoes:"
-python3 "$SRC/tools/icones.py" "$SRC/botoes" "$WORK/icones/icones.h"
+echo "Desenhos dos botoes:"
+python3 "$SRC/tools/icones.py" "$SRC/botoes" "$SRC/botoes/xelu" "$WORK/icones/icones.h"
 
 step "5/7 Teste no PC (90 segundos) -> diagnostico.txt e capturas"
 cmake -S "$SRC" -B "$WORK/pc" -G Ninja -DGEN="$GEN" -DICONS="$WORK/icones" >/dev/null
