@@ -94,6 +94,7 @@ void audio_mix(uint32_t from, uint32_t words)
 enum { QUEUE = 8192, AHEAD = 1536 };   /* stereo samples; 48 ms kept ready */
 static int16_t queue[QUEUE][2];
 static uint32_t in, out;
+static volatile uint32_t reopened;
 
 static void *speakers(void *arg)
 {
@@ -107,14 +108,23 @@ static void *speakers(void *arg)
     if (s < 0) { rt_log("[sound] can't open the speakers: %08X\n", (unsigned)s); return NULL; }
     for (;;) {
         float *f;
-        s = xsdk_audio_next_frame(1000, &f);
-        if (s == STATUS_IO_TIMEOUT) continue;
-        if (s < 0) return NULL;
+        s = xsdk_audio_next_frame(500, &f);
+        if (s < 0) {                   /* a piece lasts 5 ms: nobody takes them any more, as Xenia after some minutes */
+            (void)xsdk_audio_close();
+            if (s != STATUS_IO_TIMEOUT || xsdk_audio_open(0) < 0) (void)xsdk_thread_sleep(500);
+            uint32_t n = LOAD(in);     /* what waited meanwhile is late */
+            if (n - out > AHEAD) STORE(out, n - AHEAD);
+            pos = 0;
+            STORE(reopened, reopened + 1);
+            continue;
+        }
         memset(f, 0, XSDK_AUDIO_FRAME_FLOATS * sizeof *f);
         uint32_t rd = out, have = LOAD(in) - rd;
         if (filling && have >= AHEAD) filling = 0;
-        /* Two samples in for three out, a hair faster or slower to keep the queue where it should be */
-        uint32_t step = 43691 + (have > AHEAD + 512 ? 150 : have < AHEAD - 512 ? (uint32_t)-150 : 0);
+        /* Two samples in for three out, up to 1.5% faster or slower to keep the queue where it should be: the two clocks
+         * differ, by 0.6% in Xenia */
+        int off = ((int)have - AHEAD) / 3;
+        uint32_t step = (uint32_t)(43691 + (off > 655 ? 655 : off < -655 ? -655 : off));
         for (int i = 0; i < XSDK_AUDIO_FRAME_SAMPLES && !filling; i++) {
             if (have <= (uint32_t)back + 1) { filling = 1; gaps++; break; }
             const int16_t *a = queue[rd % QUEUE], *b = queue[(rd + 1) % QUEUE], *c = queue[(rd + 2) % QUEUE], *d = queue[(rd + 3) % QUEUE];
@@ -205,6 +215,8 @@ void audio_report(void)
     static uint64_t then;
     uint64_t t = now_us();
     xsdk_audio_stats(&now);
+    if (now.played < old.played) memset(&old, 0, sizeof old); /* opened again */
+    if (reopened) rt_log("[sound] the speakers had stopped: opened %u times again\n", (unsigned)LOAD(reopened));
     if (then) rt_log("[sound] the speakers took %u pieces in %u ms, 187.5/s expected, %u of them silent; %u samples wait\n", (unsigned)(now.played + now.silent - old.played - old.silent),
                      (unsigned)((t - then) / 1000), (unsigned)(now.silent - old.silent), (unsigned)(LOAD(in) - LOAD(out)));
     old = now;

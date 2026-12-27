@@ -216,9 +216,9 @@ static void texel(int kind, uint32_t w, uint32_t x, uint32_t y, uint8_t c[4]) /*
 void gx_texture_part(const GxTexture *t, const uint32_t what[3])
 {
     uint32_t w = t->width, h = t->height, x0 = what[0] & 0xFFF, y0 = what[0] >> 12 & 0xFFF, x1 = what[1] & 0xFFF, y1 = what[1] >> 12 & 0xFFF;
-    char text[72 * 64 + 1];
+    static char text[262 * 64 + 1];
     uint32_t n = 0;
-    if (x1 > w || y1 > h || x0 >= x1 || y0 >= y1 || x1 - x0 > 64 || y1 - y0 > 64) return;
+    if (x1 > w || y1 > h || x0 >= x1 || y0 >= y1 || x1 - x0 > 256 || y1 - y0 > 64) return;
     if (!total(t) || w > MAX_SIDE || h > MAX_SIDE || !rt_range(0x80000000u | t->addr, total(t))) return;
     int kind = gx_texture_decode(t->format, w, h, rt_ptr(0x80000000u | t->addr), t->palette, t->palette_format, scratch);
     for (uint32_t y = y0; y < y1; y++) {

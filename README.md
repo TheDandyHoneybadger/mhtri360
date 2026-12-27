@@ -77,13 +77,14 @@ python3 tests/run_tests.py
   (`gpu_queue.c`) entrega os desenhos à GPU; o jogo só espera até a memória dele ter sido lida. `gpu_xenos.c` desenha em 1280x720 na GPU do Xbox 360; `gpu_gl.c` faz o mesmo no
   PC, para testes e capturas. Não há renderização por software no console.
 - Som: a biblioteca AX do jogo manda ao DSP uma lista de comandos a cada 3 ms. `runtime/ax_mix.c` a executa em outro
-  núcleo, e `rt_audio.c` leva o resultado às caixas de som. O jogo só recebe o aviso do DSP quando a lista termina.
+  núcleo, e `rt_audio.c` leva o resultado às caixas de som; se elas param de pedir som, abre-as de novo. O jogo só recebe o aviso do DSP quando a lista termina.
 - O controle entra no lugar da biblioteca do Wii Remote (`runtime/rt_pad.c`).
 - `runtime/game.c` ajuda funções do próprio jogo: o brilho sobre a cena, que lia pixels da tela um a um, é feito na GPU;
   o jogo é avisado de que a tela é 16:9 e usa a câmera e o layout que já tem para ela; e os botões mostrados são os do
   Classic Controller. Os que estão na tabela `drawings` saem com o desenho do Xbox 360 (`runtime/gx_icon.c`, com a
-  aparência dos do gow360: A, B, X, Y, LB e RB); por enquanto, só o A está nela.
-- No teste no PC e no Xenia, o log também traz, em linhas `[drawing]`, o desenho dos botões que aparecem na tela.
+  aparência dos do gow360): A, B, Y, LB, RB, Start e Back. Faltam X, LT e RT.
+- No teste no PC e no Xenia, o log também traz, em linhas `[drawing]`, o desenho dos botões e, com o
+  número 999, a folha inteira deles.
 - Para achar os outros botões, o teste no PC (em `capturas`) e o Xenia (em `cache\folhas`) guardam as folhas de sprites
   que o jogo usa, `folha_*`, e a lista das partes desenhadas, `folhas.txt`. O console não grava nada disso.
 - A linha `[time]` do log diz quanto o jogo, o renderizador e a thread da GPU levam por quadro.

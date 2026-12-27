@@ -31,6 +31,8 @@ static const float letters[ICON_COUNT][64] = {
     [ICON_B] = {24, 45, 24, 19, 34, 19, 37.5f, 20.5f, 39, 24, 38, 28.5f, 34, 31, 24, 31, UP, 34, 31, 38, 33, 40, 38, 38.5f, 42.5f, 35, 45, 24, 45},
     [ICON_X] = {22, 19, 42, 45, UP, 42, 19, 22, 45},
     [ICON_Y] = {21.5f, 19, 32, 32, 42.5f, 19, UP, 32, 32, 32, 45},
+    [ICON_START] = {26, 22, 26, 42, 43, 32, 26, 22, UP, 29, 27, 29, 37, 36, 32, 29, 27},
+    [ICON_BACK] = {38, 22, 38, 42, 21, 32, 38, 22, UP, 35, 27, 35, 37, 28, 32, 35, 27},
     [ICON_LB] = {22, 10, 22, 22.5f, 29, 22.5f, UP, SMALL_B},
     [ICON_RB] = {22, 22.5f, 22, 10, 26, 10, 28.5f, 11, 29.5f, 13, 28.5f, 15, 26, 16.5f, 22, 16.5f, UP, 26, 16.5f, 29.5f, 22.5f, UP, SMALL_B},
 };
@@ -49,10 +51,10 @@ static void round_button(uint8_t t[SIDE][SIDE][4], const float *lines, const uin
         t[y][x][3] = (uint8_t)(covered(r - 26) * 255 + .5f);
     }
 }
-static void shoulder(uint8_t t[SIDE][SIDE][4], const float *lines) /* the top half of t */
+static void shoulder(uint8_t t[SIDE][SIDE][4], const float *lines) /* 48 rows: about the shape of the game's */
 {
-    for (int y = 0; y < SIDE / 2; y++) for (int x = 0; x < SIDE; x++) {
-        float fx = (float)x + .5f, fy = (float)y + .5f, dx = fmaxf(fabsf(fx - 32) - 18, 0), dy = fmaxf(fabsf(fy - 16.2f) - .5f, 0);
+    for (int y = 0; y < 48; y++) for (int x = 0; x < SIDE; x++) {
+        float fx = (float)x + .5f, fy = (float)y - 7.3f, dx = fmaxf(fabsf(fx - 32) - 18, 0), dy = fmaxf(fabsf(fy - 16.2f) - .5f, 0);
         float r = hypotf(dx, dy) - 10.7f, ink = covered(letter(lines, fx, fy) - 1.35f), rim = covered(r + 1.2f);
         for (int k = 0; k < 3; k++) {
             float inside = 88 - 2.05f * fy + (k == 2 ? 4 : 0);
@@ -65,11 +67,11 @@ static void shoulder(uint8_t t[SIDE][SIDE][4], const float *lines) /* the top ha
 GpuTexture *gx_icon(int icon)
 {
     static GpuTexture *made[ICON_COUNT];
-    static const uint8_t colors[][3] = {[ICON_A] = {76, 170, 40}, [ICON_B] = {214, 40, 34}, [ICON_X] = {36, 104, 222}, [ICON_Y] = {236, 178, 22}};
+    static const uint8_t colors[][3] = {[ICON_A] = {76, 170, 40}, [ICON_B] = {214, 40, 34}, [ICON_X] = {36, 104, 222}, [ICON_Y] = {236, 178, 22}, [ICON_START] = {92, 96, 104}, [ICON_BACK] = {92, 96, 104}};
     static uint8_t t[SIDE][SIDE][4];
     if (icon <= 0 || icon >= ICON_COUNT) return NULL;
     if (made[icon]) return made[icon];
-    uint32_t rows = icon < ICON_LB ? SIDE : SIDE / 2;
+    uint32_t rows = icon < ICON_LB ? SIDE : 48;
     if (icon < ICON_LB) round_button(t, letters[icon], colors[icon]); else shoulder(t, letters[icon]);
     if ((made[icon] = gpu_texture(GPU_RGBA8, SIDE, rows, 1))) gpu_texture_level(made[icon], 0, t, SIDE * 4, rows * SIDE * 4);
     return made[icon];

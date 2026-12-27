@@ -419,6 +419,7 @@ static void buttons(void)
     go();
     uint8_t p[4];
     pixel(115, 232, p);
+    for (int i = ICON_A; i < ICON_COUNT; i++) check("every button is drawn", gx_icon(i) != NULL);
     check("the button is green", p[1] > 120 && p[1] > p[0] + 60 && p[1] > p[2] + 60);
     expect("its letter is white", 124, 235, 255, 255, 255, 255, 2);
     expect("a button only where it is asked for", 232, 232, 64, 64, 64, 64, 1);

@@ -575,6 +575,7 @@ static GxTextureUse uses[8];
 static uint32_t map_reg(int map, uint32_t r) { return bp[(map < 4 ? 0x80 : 0xA0) + r + (map & 3)]; }
 
 static int sheet; /* 1 + the slot whose texture is to be kept as a picture */
+static int whole; /* the next texture goes to the log, all of it */
 static uint32_t cuts[32][3], cut_count; /* parts of the next texture that the log is to show: corners, and a number */
 
 static void textures(void)
@@ -592,6 +593,11 @@ static void textures(void)
             if (t.format >= 8 && t.format <= 10) { t.palette = tmem + ((tlut & 0x3FF) << 9); t.palette_format = tlut >> 10 & 3; }
             if (!i && sheet) { gx_texture_sheet(&t, (uint32_t)sheet - 1); sheet = 0; }
             if (!i) { for (uint32_t k = 0; k < cut_count; k++) gx_texture_part(&t, cuts[k]); cut_count = 0; }
+            if (!i && whole) { /* in bands, as a line of the log has its limits */
+                uint32_t w = t.width < 256 ? t.width : 256;
+                for (uint32_t y = 0; y < t.height; y += 16) gx_texture_part(&t, (const uint32_t[]){y << 12, w | (y + 16 < t.height ? y + 16 : t.height) << 12, 999});
+                whole = 0;
+            }
             GpuTexture *icon = i ? NULL : gx_icon((int)(bp[0x74] & 255));
             if (icon) { /* in place of a part of the texture: the coordinates go from 0 to 1 over it */
                 float u0 = (float)(bp[0x75] & 0xFFF), v0 = (float)(bp[0x75] >> 12 & 0xFFF), w = (float)(bp[0x76] & 0xFFF) - u0, h = (float)(bp[0x76] >> 12 & 0xFFF) - v0;
@@ -987,6 +993,7 @@ static void write_bp(uint32_t v)
     case 0x73: flush(); bp[r] = n; glare(); return;
     case 0x74: if (n != old) changed(D_TEXTURE); bp[r] = n; return; /* the next draws show a button of gx_icon.c */
     case 0x77: changed(D_TEXTURE); sheet = (int)(n & 255) + 1; return;
+    case 0x79: changed(D_TEXTURE); whole = 1; return;
     case 0x78:
         changed(D_TEXTURE);
         if (cut_count < 32) { cuts[cut_count][0] = bp[0x75]; cuts[cut_count][1] = bp[0x76]; cuts[cut_count++][2] = n & 0xFFFFFF; }

@@ -97,16 +97,29 @@ void hle_get_arena_cfg__FUcUc(Ctx *c) /* (player, option): the same in the arena
     if (option == 7 && !c->r[3] && !strstr(rt_name(from), "option_cfg_eq_ck")) c->r[3] = 2;
 }
 
+enum { SPRITES = 0x80794B80, SPRITE_BYTES = 0x24 }; /* a pointer to the game's table of sprites */
+
 /* The drawings of those buttons are parts of sheets that the game draws its sprites from, by a slot and two corners.
  * Those known here are drawn with one of gx_icon.c's instead: commands 0x74 to 0x76 of gx_fifo.c. */
-static const struct { uint8_t slot, icon; int16_t u0, v0, u1, v1; } drawings[] = {
-    {8, ICON_A, 163, 52, 189, 78},           /* the Remote's A */
-    {8, ICON_A, 189, 52, 215, 78},           /* the Classic Controller's a */
+static const struct { uint8_t icon; int16_t u0, v0, u1, v1; } drawings[] = {
+    {ICON_A, 163, 52, 189, 78}, {ICON_A, 86, 152, 108, 174}, /* the Remote's A */
+    {ICON_A, 189, 52, 215, 78},              /* and the Classic Controller's */
+    {ICON_B, 228, 207, 249, 229},
+    {ICON_Y, 225, 27, 251, 53}, {ICON_Y, 228, 229, 250, 251},
+    {ICON_LB, 199, 32, 225, 52}, {ICON_RB, 207, 188, 236, 207},
+    {ICON_START, 30, 23, 52, 45}, {ICON_BACK, 8, 23, 30, 45},
 };
+static int near(int a, int b) { return a - b <= 1 && b - a <= 1; } /* the game itself has some a texel apart */
+static uint32_t button_sheet(void) /* the slot of the sheet with the guides' buttons, by the game's sprite 0x33, its y */
+{
+    uint32_t table = rt_r32(SPRITES), p = table + 0x33 * SPRITE_BYTES;
+    return rt_is_ram(table) && rt_r16(p + 0x14) == 228 && rt_r16(p + 0x16) == 229 ? rt_r8(p + 0x12) : 8;
+}
 static int button(uint32_t slot, const int16_t uv[4])
 {
+    if (slot != 8 && slot != button_sheet()) return 0;
     for (uint32_t i = 0; i < sizeof drawings / sizeof *drawings; i++)
-        if (drawings[i].slot == slot && drawings[i].u0 == uv[0] && drawings[i].v0 == uv[1] && drawings[i].u1 == uv[2] && drawings[i].v1 == uv[3]) return drawings[i].icon;
+        if (near(drawings[i].u0, uv[0]) && near(drawings[i].v0, uv[1]) && near(drawings[i].u1, uv[2]) && near(drawings[i].v1, uv[3])) return drawings[i].icon;
     return 0;
 }
 
@@ -126,10 +139,10 @@ static void show(const int16_t uv[4], uint32_t id) /* puts a part of the next dr
 static int guides(uint32_t slot, int first)
 {
     static const uint16_t ids[] = {0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x38, 0x4A, 0x4B, 0x4C, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 418, 419};
-    enum { SPRITES = 0x80794B80, SPRITE_BYTES = 0x24 };
     uint32_t table = rt_r32(SPRITES);
     int found = 0;
     if (!rt_is_ram(table)) return 0;
+    if (first && slot == button_sheet()) bp(0x79, slot);
     for (uint32_t i = 0; i < sizeof ids / sizeof *ids; i++) {
         uint32_t p = table + ids[i] * (uint32_t)SPRITE_BYTES;
         if (rt_r8(p + 0x12) != slot) continue;
