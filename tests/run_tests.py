@@ -1,0 +1,313 @@
+"""Tests of the recompiler. Needs gcc, powerpc-linux-gnu-gcc (with binutils) and qemu-ppc; no game files.
+
+1. instructions: random operands, the recompiled C against the instruction itself run by qemu's PowerPC;
+2. paired singles, which qemu doesn't run: against a model written here from the CPU manual's definitions;
+3. a program built for the guest, packed as a DOL, recompiled, and compared with the same source built natively.
+"""
+from __future__ import annotations
+
+import math
+import random
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "recomp"))
+import dol  # noqa: E402
+from emit import simple  # noqa: E402
+
+PPC = "powerpc-linux-gnu-"
+QEMU = ["qemu-ppc", "-cpu", "7447a"]
+WARN = ["-O2", "-Wall", "-Werror", "-Wno-unused-label", f"-I{ROOT / 'runtime'}"]
+HOSTS = {"x86": (["gcc", "-ffp-contract=off"], []),
+         "ppc": ([PPC + "gcc", "-static", "-ffp-contract=off", "-mcpu=750"], QEMU)}
+
+
+def run(*cmd, **kw) -> str:
+    p = subprocess.run([str(x) for x in cmd], capture_output=True, text=True, **kw)
+    if p.returncode:
+        raise SystemExit(f"{' '.join(map(str, cmd))}\nexit {p.returncode}\n{p.stdout[-3000:]}{p.stderr[-3000:]}")
+    return p.stdout
+
+
+def assemble(lines: list[str], d: Path) -> list[int]:
+    (d / "a.s").write_text("\n".join(lines) + "\n")
+    run(PPC + "as", "-m750cl", "-mregnames", "-o", d / "a.o", d / "a.s")
+    run(PPC + "objcopy", "-O", "binary", "-j", ".text", d / "a.o", d / "a.bin")
+    return [w for (w,) in struct.iter_unpack(">I", (d / "a.bin").read_bytes())]
+
+
+INTEGER = """
+add{.} r5,r6,r7|subf{.} r5,r6,r7|mullw{.} r5,r6,r7|mulhw{.} r5,r6,r7|mulhwu{.} r5,r6,r7|neg{.} r5,r6
+addc{.} r5,r6,r7|adde{.} r5,r6,r7|subfc{.} r5,r6,r7|subfe{.} r5,r6,r7|addme{.} r5,r6|addze{.} r5,r6|subfme{.} r5,r6
+subfze{.} r5,r6|and{.} r5,r6,r7|andc{.} r5,r6,r7|or{.} r5,r6,r7|orc{.} r5,r6,r7|xor{.} r5,r6,r7|nor{.} r5,r6,r7
+nand{.} r5,r6,r7|eqv{.} r5,r6,r7|slw{.} r5,r6,r8|srw{.} r5,r6,r8|sraw{.} r5,r6,r8|srawi{.} r5,r6,9|srawi{.} r5,r6,0
+srawi{.} r5,r6,31|cntlzw{.} r5,r6|extsb{.} r5,r6|extsh{.} r5,r6|rlwinm{.} r5,r6,5,3,20|rlwinm{.} r5,r6,0,24,7
+rlwimi{.} r5,r6,11,8,23|rlwimi{.} r5,r6,3,28,4|rlwnm{.} r5,r6,r8,2,29|addi r5,r6,-1234|addis r5,r6,-3|addic r5,r6,-1
+addic. r5,r6,77|subfic r5,r6,500|mulli r5,r6,-321|ori r5,r6,0xF00F|oris r5,r6,0x8001|xori r5,r6,0xFFFF
+xoris r5,r6,0x1234|andi. r5,r6,0xFF0|andis. r5,r6,0xFF00|cmpw cr3,r6,r7|cmplw cr5,r6,r7|cmpwi cr0,r6,-5
+cmplwi cr7,r6,99|crand 3,9,14|crandc 5,6,7|creqv 0,1,2|crnand 31,30,29|crnor 8,16,24|cror 4,2,1|crorc 11,12,13
+crxor 6,6,6|mcrf cr2,cr6|mfcr r5|mtcrf 0xA5,r6|mfxer r5|divw{.} r5,r6,r9|divwu{.} r5,r6,r9|mfctr r5|mtctr r6
+""".replace("\n", "|")
+FLOAT = """fadd f5,f6,f7|fsub f5,f6,f7|fmul f5,f6,f7|fdiv f5,f6,f7|fmadd f5,f6,f7,f8|fmsub f5,f6,f7,f8
+fnmadd f5,f6,f7,f8|fnmsub f5,f6,f7,f8|fadds f5,f6,f7|fsubs f5,f6,f7|fmuls f5,f6,f7|fdivs f5,f6,f7
+fmadds f5,f6,f7,f8|fmsubs f5,f6,f7,f8|fnmadds f5,f6,f7,f8|fnmsubs f5,f6,f7,f8|fneg f5,f6
+fabs f5,f6|fnabs f5,f6|fmr f5,f6|frsp f5,f6|fsel f5,f6,f7,f8|fctiwz f5,f6|fctiw f5,f6
+fcmpu cr1,f6,f7|fcmpo cr6,f6,f7""".replace("\n", "|")
+
+
+def expand(spec: str) -> list[str]:
+    out = []
+    for s in filter(None, (x.strip() for x in spec.split("|"))):
+        out += [s.replace("{.}", ""), s.replace("{.}", ".")] if "{.}" in s else [s]
+    return out
+
+
+def test_instructions(d: Path, rng: random.Random) -> int:
+    """Each instruction as itself in an assembly stub and as recompiled C, on the same random state."""
+    insns = expand(INTEGER) + expand(FLOAT)
+    words = assemble(insns, d)
+    assert len(words) == len(insns)
+    asm, fns = [".text"], []
+    for i, w in enumerate(words):
+        c = simple(w)
+        assert c, f"not translated: {insns[i]}"
+        fns.append(f"static void e_{i}(Ctx *c) {{ {c} }}  /* {insns[i]} */")
+        asm.append(f"""
+.globl n_{i}
+n_{i}: stwu 1,-16(1)
+ lwz 0,28(3); mtctr 0
+ lwz 0,20(3); mtcr 0; lwz 0,24(3); mtxer 0
+ lwz 5,0(3); lwz 6,4(3); lwz 7,8(3); lwz 8,12(3); lwz 9,16(3)
+ lfd 5,32(3); lfd 6,40(3); lfd 7,48(3); lfd 8,56(3)
+ .long {w}
+ stw 5,0(3); stw 6,4(3); mfcr 0; stw 0,20(3); mfxer 0; stw 0,24(3); mfctr 0; stw 0,28(3)
+ stfd 5,32(3)
+ addi 1,1,16
+ blr""")
+    (d / "stubs.S").write_text("\n".join(asm) + '\n.section .note.GNU-stack,"",@progbits\n')
+    n = len(words)
+    is_float = ", ".join(str(int(i >= len(expand(INTEGER)))) for i in range(n))
+    ws = [0, 1, 0xFFFFFFFF, 0x80000000, 0x7FFFFFFF]
+    state = []
+    for _ in range(400):
+        ints = [rng.choice(ws) if rng.random() < .2 else rng.getrandbits(32) for _ in range(3)]
+        ints += [rng.randrange(64), rng.choice([-1, 1]) * rng.randrange(1, 5000) & 0xFFFFFFFF, rng.getrandbits(32),
+                 rng.getrandbits(3) << 29, rng.getrandbits(32)]
+        fl = [struct.unpack("f", struct.pack("f", rng.choice([0.0, -0.0, 1.0, -2.5]) if rng.random() < .15
+                                             else rng.uniform(-1, 1) * 10 ** rng.uniform(-4, 6)))[0] for _ in range(4)]
+        state.append("{{" + ",".join(f"{v}u" for v in ints) + "},{" + ",".join(f.hex() for f in fl) + "}}")
+    (d / "insn.c").write_text(f"""
+#include <stdio.h>
+#include "ppc_rt.h"
+typedef struct {{ uint32_t r5, r6, r7, r8, r9, cr, xer, ctr; double f[4]; }} S;
+const RtFunc rt_funcs[1]; const uint32_t rt_func_count, rt_entry;
+{chr(10).join(fns)}
+{chr(10).join(f"void n_{i}(S *);" for i in range(n))}
+static void (*const E[])(Ctx *) = {{{", ".join(f"e_{i}" for i in range(n))}}};
+static void (*const N[])(S *) = {{{", ".join(f"n_{i}" for i in range(n))}}};
+static const char isf[] = {{{is_float}}};
+static const struct {{ uint32_t v[8]; double f[4]; }} T[] = {{{",".join(state)}}};
+int main(void) {{
+    int bad = 0, cases = 0;
+    for (int i = 0; i < {n}; i++) for (unsigned t = 0; t < sizeof T / sizeof *T; t++) {{
+        S s; Ctx c = {{0}};
+        memcpy(&s, &T[t], sizeof s);
+        c.r[5] = s.r5; c.r[6] = s.r6; c.r[7] = s.r7; c.r[8] = s.r8; c.r[9] = s.r9; c.ctr = s.ctr;
+        rt_mtcrf(&c, 255, s.cr); rt_mtxer(&c, s.xer);
+        for (int k = 0; k < 4; k++) c.f[5 + k].d = s.f[k];
+        N[i](&s); E[i](&c);
+        Fpr want; want.d = s.f[0];
+        int same = c.r[5] == s.r5 && c.r[6] == s.r6 && rt_mfcr(&c) == s.cr && rt_mfxer(&c) == s.xer && c.ctr == s.ctr;
+        if (isf[i]) {{ uint64_t m = c.f[5].u ^ want.u;
+            /* the high word of fctiw's result is undefined */
+            if (c.f[5].u >> 48 == 0xFFF8) m &= 0xFFFFFFFFu;
+            same = same && (!m || (isnan(want.d) && isnan(c.f[5].d))); }}
+        cases++;
+        if (!same && bad++ < 20)
+            printf("insn %d case %u: r5 %08X/%08X cr %08X/%08X xer %08X/%08X f %016llX/%016llX\\n", i, t, c.r[5], s.r5,
+                   rt_mfcr(&c), s.cr, rt_mfxer(&c), s.xer, (unsigned long long)c.f[5].u, (unsigned long long)want.u);
+    }}
+    printf("%d %d\\n", bad, cases);
+    return 0;
+}}""")
+    cc, emu = HOSTS["ppc"]
+    run(*cc, *WARN, "-o", d / "insn", d / "insn.c", d / "stubs.S", ROOT / "runtime/rt_core.c", "-lm")
+    out = run(*emu, d / "insn").splitlines()
+    bad, cases = map(int, out[-1].split())
+    if bad:
+        for line in out[:-1]:
+            print("  ", insns[int(line.split()[1])], "|", line)
+        raise SystemExit(f"instructions: {bad} of {cases} cases differ")
+    print(f"instructions: {n} forms, {cases} cases the same as qemu's PowerPC")
+    return n
+
+
+def f32(v: float) -> float:
+    return struct.unpack("f", struct.pack("f", v))[0]
+
+
+def test_paired(d: Path, rng: random.Random) -> None:
+    # small dyadic values: every result is exact in a single, so the model needs no rounding rules
+    # name -> (operands after f5, (a, b, c halves) -> (ps0, ps1)); a = f6, b = f8, c = f7
+    M = {
+        "ps_add f5,f6,f8": lambda a, b, c: (a[0] + b[0], a[1] + b[1]),
+        "ps_sub f5,f6,f8": lambda a, b, c: (a[0] - b[0], a[1] - b[1]),
+        "ps_mul f5,f6,f7": lambda a, b, c: (a[0] * c[0], a[1] * c[1]),
+        "ps_div f5,f6,f9": lambda a, b, c: (a[0] / 4, a[1] / -0.5),
+        "ps_madd f5,f6,f7,f8": lambda a, b, c: (a[0] * c[0] + b[0], a[1] * c[1] + b[1]),
+        "ps_msub f5,f6,f7,f8": lambda a, b, c: (a[0] * c[0] - b[0], a[1] * c[1] - b[1]),
+        "ps_nmadd f5,f6,f7,f8": lambda a, b, c: (-(a[0] * c[0] + b[0]), -(a[1] * c[1] + b[1])),
+        "ps_nmsub f5,f6,f7,f8": lambda a, b, c: (-(a[0] * c[0] - b[0]), -(a[1] * c[1] - b[1])),
+        "ps_madds0 f5,f6,f7,f8": lambda a, b, c: (a[0] * c[0] + b[0], a[1] * c[0] + b[1]),
+        "ps_madds1 f5,f6,f7,f8": lambda a, b, c: (a[0] * c[1] + b[0], a[1] * c[1] + b[1]),
+        "ps_muls0 f5,f6,f7": lambda a, b, c: (a[0] * c[0], a[1] * c[0]),
+        "ps_muls1 f5,f6,f7": lambda a, b, c: (a[0] * c[1], a[1] * c[1]),
+        "ps_sum0 f5,f6,f7,f8": lambda a, b, c: (a[0] + b[1], c[1]),
+        "ps_sum1 f5,f6,f7,f8": lambda a, b, c: (c[0], a[0] + b[1]),
+        "ps_sel f5,f6,f7,f8": lambda a, b, c: tuple(c[i] if a[i] >= 0 else b[i] for i in (0, 1)),
+        "ps_merge00 f5,f6,f8": lambda a, b, c: (a[0], b[0]),
+        "ps_merge01 f5,f6,f8": lambda a, b, c: (a[0], b[1]),
+        "ps_merge10 f5,f6,f8": lambda a, b, c: (a[1], b[0]),
+        "ps_merge11 f5,f6,f8": lambda a, b, c: (a[1], b[1]),
+        "ps_neg f5,f8": lambda a, b, c: (-b[0], -b[1]), "ps_mr f5,f8": lambda a, b, c: b,
+        "ps_abs f5,f8": lambda a, b, c: (abs(b[0]), abs(b[1])),
+        "ps_nabs f5,f8": lambda a, b, c: (-abs(b[0]), -abs(b[1])),
+        "ps_res f5,f9": lambda a, b, c: (0.25, -2.0), "fmr f5,f6": lambda a, b, c: (a[0], 99.0),
+        "fadds f5,f6,f8": lambda a, b, c: (a[0] + b[0],) * 2, "fadd f5,f6,f8": lambda a, b, c: (a[0] + b[0], 99.0),
+        # the destination is a source too
+        "ps_merge10 f6,f6,f6": lambda a, b, c: (a[1], a[0]),
+        "ps_madds0 f8,f6,f7,f8": lambda a, b, c: (a[0] * c[0] + b[0], a[1] * c[0] + b[1]),
+    }
+    names = list(M)
+    checks, words = [], assemble(names, d)
+    fns = "\n".join(f"static void p_{i}(Ctx *c) {{ {simple(w)} }}" for i, w in enumerate(words))
+    for i, n in enumerate(names):
+        dst = int(re.search(r" f(\d)", n)[1])
+        for _ in range(50):
+            a, b, c = ([rng.randrange(-200, 200) / 8 for _ in range(2)] for _ in range(3))
+            x, y = M[n](a, b, c)
+            assert f32(x) == x and f32(y) == y
+            checks.append(f"{{{i},{dst},{{{a[0]},{a[1]},{b[0]},{b[1]},{c[0]},{c[1]}}},{{{x!r},{y!r}}}}}")
+    # quantized: (type, scale, value, stored integer), and what loading it gives back
+    q = []
+    lim = {4: (0, 255), 5: (0, 65535), 6: (-128, 127), 7: (-32768, 32767)}
+    for ty, (lo, hi) in lim.items():
+        for scale in (0, 3, 8, 15, 63, 60):
+            for _ in range(20):
+                v, e = rng.randrange(-4000, 4000) / 16, scale - 64 if scale > 31 else scale
+                i = min(hi, max(lo, math.trunc(v * 2.0 ** e)))
+                q.append(f"{{{ty},{scale},{v},{i},{(i * 2.0 ** -e)!r}}}")
+    load = assemble(["psq_l f5,8(r6),0,3", "psq_l f5,8(r6),1,3", "psq_stu f6,16(r7),0,3", "psq_lx f5,r6,r8,0,3",
+                     "psq_st f6,-8(r7),1,3"], d)
+    fns += "\n" + "\n".join(f"static void q_{i}(Ctx *c) {{ {simple(w)} }}" for i, w in enumerate(load))
+    (d / "ps.c").write_text(f"""
+#include <stdio.h>
+#include "ppc_rt.h"
+const RtFunc rt_funcs[1]; const uint32_t rt_func_count, rt_entry;
+{fns}
+static void (*const P[])(Ctx *) = {{{", ".join(f"p_{i}" for i in range(len(names)))}}};
+static const struct {{ int i, d; double v[6], want[2]; }} T[] = {{{",".join(checks)}}};
+static const struct {{ int type, scale; double v; int raw; double back; }} Q[] = {{{",".join(q)}}};
+#define CHECK(x) do {{ if (!(x)) {{ bad++; if (bad < 20) printf("%s, case %u\\n", #x, t); }} }} while (0)
+int main(void) {{
+    int bad = 0; unsigned t;
+    if (!rt_init()) return 1;
+    for (t = 0; t < sizeof T / sizeof *T; t++) {{
+        Ctx c = {{0}};
+        c.ps1[5].d = 99; c.f[6].d = T[t].v[0]; c.ps1[6].d = T[t].v[1]; c.f[8].d = T[t].v[2]; c.ps1[8].d = T[t].v[3];
+        c.f[7].d = T[t].v[4]; c.ps1[7].d = T[t].v[5]; c.f[9].d = 4; c.ps1[9].d = -0.5;
+        P[T[t].i](&c);
+        if (c.f[T[t].d].d != T[t].want[0] || c.ps1[T[t].d].d != T[t].want[1]) {{
+            if (bad++ < 20) printf("paired insn %d: %g %g, want %g %g\\n", T[t].i, c.f[T[t].d].d, c.ps1[T[t].d].d, T[t].want[0], T[t].want[1]); }}
+    }}
+    for (t = 0; t < sizeof Q / sizeof *Q; t++) {{
+        Ctx c = {{0}};
+        int size = rt_qsize(Q[t].type);
+        uint32_t m = size == 1 ? 0xFF : 0xFFFF;
+        c.gqr[3] = (uint32_t)(Q[t].scale << 8 | Q[t].type) * 0x10001u;
+        c.r[7] = 0x90001000u; c.r[6] = 0x90001008u; c.r[8] = 8;
+        c.f[6].d = Q[t].v; c.ps1[6].d = 0;
+        q_2(&c); CHECK(c.r[7] == 0x90001010u);
+        CHECK((size == 1 ? rt_r8(0x90001010u) : rt_r16(0x90001010u)) == ((uint32_t)Q[t].raw & m));
+        q_0(&c); CHECK(c.f[5].d == Q[t].back && c.ps1[5].d == 0);
+        q_1(&c); CHECK(c.f[5].d == Q[t].back && c.ps1[5].d == 1);
+        q_3(&c); CHECK(c.f[5].d == Q[t].back && c.ps1[5].d == 0);
+        rt_w32(0x90001008u, 0xA5A5A5A5u); q_4(&c); CHECK(rt_r8(0x90001008u + size) == 0xA5);
+    }}
+    t = 0;
+    rt_w32(0xE0000010u, 0x11223344u); CHECK(rt_r16(0xE0000012u) == 0x3344);       /* locked cache */
+    rt_w32(0x80000100u, 0xCAFEF00Du); CHECK(rt_r32(0xC0000100u) == 0xCAFEF00Du);   /* the uncached mirror */
+    CHECK(rt_r8(0x80000100u) == 0xCA && rt_r32(0x90000100u) == 0);
+    if (!bad) printf("ok\\n");
+    return bad != 0;
+}}""")
+    for host, (cc, emu) in HOSTS.items():
+        run(*cc, *WARN, "-o", d / f"ps_{host}", d / "ps.c", ROOT / "runtime/rt_core.c", "-lm")
+        run(*emu, d / f"ps_{host}")
+        print(f"paired singles ({host}): {len(checks)} arithmetic and {len(q)} quantized cases")
+
+
+def make_dol(d: Path, opt: str) -> str:
+    """Builds tests/guest.c for the guest; writes guest.dol and symbols.txt, returns the address of its results."""
+    run(PPC + "gcc", opt, "-mcpu=750", "-ffreestanding", "-fno-pic", "-no-pie", "-nostdlib", "-static", "-fno-builtin", "-fno-jump-tables",
+                "-Wl,-Ttext=0x80004000", "-Wl,-e,guest_main", "-Wl,--build-id=none", "-o", d / "guest.elf",
+        ROOT / "tests/guest.c", "-lgcc")
+    elf = (d / "guest.elf").read_bytes()
+    shoff, = struct.unpack_from(">I", elf, 32)
+    num, = struct.unpack_from(">H", elf, 48)
+    secs, bss = [], (0, 0)
+    for i in range(num):
+        _, kind, flags, addr, off, size = struct.unpack_from(">6I", elf, shoff + 40 * i)
+        if flags & 2 and size:
+            if kind == 8:
+                bss = (addr, size)
+            else:
+                secs.append(dol.Section(addr, elf[off:off + size], bool(flags & 4)))
+    entry, = struct.unpack_from(">I", elf, 24)
+    (d / "guest.dol").write_bytes(dol.write(dol.Dol(secs, *bss, entry)))
+    lines, results = [], ""
+    for line in run(PPC + "nm", "-S", d / "guest.elf").splitlines():
+        p = line.split()
+        if len(p) == 4 and p[2] in "tT":
+            lines.append(f"{p[3]} = .text:0x{p[0].upper()}; // type:function size:0x{int(p[1], 16):X} scope:global")
+        if p[-1] == "results":
+            results = p[0]
+    (d / "symbols.txt").write_text("\n".join(lines) + "\n")
+    return results
+
+
+def test_program(d: Path) -> None:
+    run("gcc", "-O1", "-ffp-contract=off", "-o", d / "native", ROOT / "tests/native.c")
+    want = run(d / "native")
+    for opt in ("-O0", "-O2", "-Os"):
+        results = make_dol(d, opt)
+        gen = d / f"gen{opt}"
+        print(f"program {opt}:", run(sys.executable, ROOT / "recomp/recomp.py", "--dol", d / "guest.dol", "--symbols",
+                                     d / "symbols.txt", "--out", gen, "--per-file", 5).strip())
+        for host, (cc, emu) in HOSTS.items():
+            exe = d / f"prog_{host}{opt}"
+            run(*cc, *WARN, f"-I{gen}", "-o", exe, *gen.glob("*.c"), ROOT / "runtime/rt_core.c", ROOT / "tests/host.c", "-lm")
+            got = run(*emu, exe, gen / "image.bin", results)
+            if got != want:
+                diff = [(i, g, w) for i, (g, w) in enumerate(zip(got.split(), want.split())) if g != w]
+                raise SystemExit(f"program {opt} on {host} differs: {diff[:10]}")
+            print(f"program {opt} ({host}): the same results as the native build")
+
+
+def main() -> None:
+    rng = random.Random(1)
+    with tempfile.TemporaryDirectory() as t:
+        d = Path(t)
+        test_instructions(d, rng)
+        test_paired(d, rng)
+        test_program(d)
+    print("all passed")
+
+
+if __name__ == "__main__":
+    main()

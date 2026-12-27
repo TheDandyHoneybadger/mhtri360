@@ -1,0 +1,13 @@
+# Never commit game files or anything generated from them.
+/orig/
+/build/
+/external/
+*.dol
+*.rso
+*.sel
+*.iso
+*.wbfs
+*.rvz
+*.xex
+image.bin
+__pycache__/

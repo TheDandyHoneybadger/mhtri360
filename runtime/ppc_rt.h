@@ -1,0 +1,265 @@
+/* State and instruction semantics of the guest CPU (Broadway) for the recompiled code. */
+#pragma once
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+
+typedef union { double d; uint64_t u; } Fpr;
+
+typedef struct Ctx {
+    uint32_t r[32];
+    Fpr f[32];       /* FPRs, and ps0 of the paired singles */
+    Fpr ps1[32];
+    uint32_t lr, ctr, msr, fpscr;
+    uint32_t gqr[8];
+    uint8_t cr[8];   /* LT 8, GT 4, EQ 2, SO 1 */
+    uint8_t ca, so, ov, xer_count;
+} Ctx;
+
+typedef struct { uint32_t addr; void (*fn)(Ctx *); } RtFunc;
+extern const RtFunc rt_funcs[];
+extern const uint32_t rt_func_count, rt_entry;
+
+#define RT_SIGN 0x8000000000000000ull
+#ifndef RT_LOOP
+#define RT_LOOP(c) ((void)0) /* on every backward branch: a place to poll from */
+#endif
+
+int rt_init(void);
+int rt_load_image(const char *path);
+void rt_call(Ctx *c, uint32_t addr);
+_Noreturn void rt_fault(Ctx *c, const char *what, uint32_t addr);
+_Noreturn void rt_unimplemented(Ctx *c, uint32_t pc, uint32_t word);
+void rt_syscall(Ctx *c);
+uint32_t rt_mfspr(Ctx *c, int n);
+void rt_mtspr(Ctx *c, int n, uint32_t v);
+
+/* ---- memory ----
+ * MEM1 (24 MB, 0x80000000) and MEM2 (64 MB, 0x90000000), cached or not, in one 96 MB block: MEM2 starts at 32 MB.
+ * The rest (hardware registers at 0xCC/0xCD, locked cache at 0xE0) has a bit of 0x2C000000 set and goes to rt_io_*. */
+#define RT_MEM_SIZE 0x06000000u
+extern uint8_t *rt_mem;
+uint64_t rt_io_read(uint32_t addr, int size);
+void rt_io_write(uint32_t addr, uint64_t v, int size);
+
+static inline int rt_is_ram(uint32_t a) { return !(a & 0x2C000000u); }
+static inline uint8_t *rt_ptr(uint32_t a) { return rt_mem + ((a & 0x03FFFFFFu) + ((a & 0x10000000u) >> 3)); }
+
+static inline uint16_t rt_swap16(uint16_t v) { return __builtin_bswap16(v); }
+static inline uint32_t rt_swap32(uint32_t v) { return __builtin_bswap32(v); }
+static inline uint64_t rt_swap64(uint64_t v) { return __builtin_bswap64(v); }
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define RT_BE(n, v) (v)
+#else
+#define RT_BE(n, v) rt_swap##n(v)
+#endif
+#define RT_ACCESS(n) \
+    static inline uint##n##_t rt_r##n(uint32_t a) { \
+        if (__builtin_expect(!rt_is_ram(a), 0)) return (uint##n##_t)rt_io_read(a, n / 8); \
+        uint##n##_t v; memcpy(&v, rt_ptr(a), sizeof v); return RT_BE(n, v); } \
+    static inline void rt_w##n(uint32_t a, uint##n##_t v) { \
+        if (__builtin_expect(!rt_is_ram(a), 0)) { rt_io_write(a, v, n / 8); return; } \
+        v = RT_BE(n, v); memcpy(rt_ptr(a), &v, sizeof v); }
+static inline uint8_t rt_swap8(uint8_t v) { return v; }
+RT_ACCESS(8) RT_ACCESS(16) RT_ACCESS(32) RT_ACCESS(64)
+
+static inline void rt_dcbz(uint32_t a)
+{
+    a &= ~31u;
+    if (rt_is_ram(a)) memset(rt_ptr(a), 0, 32);
+    else for (int i = 0; i < 32; i += 8) rt_io_write(a + i, 0, 8);
+}
+
+/* ---- integers ---- */
+static inline uint32_t rt_rotl(uint32_t v, uint32_t n) { return v << n | v >> (-n & 31); }
+static inline uint32_t rt_slw(uint32_t v, uint32_t n) { return n & 32 ? 0 : v << (n & 31); }
+static inline uint32_t rt_srw(uint32_t v, uint32_t n) { return n & 32 ? 0 : v >> (n & 31); }
+static inline uint32_t rt_cntlzw(uint32_t v) { return v ? (uint32_t)__builtin_clz(v) : 32; }
+static inline uint32_t rt_sraw(Ctx *c, uint32_t v, uint32_t n)
+{
+    int32_t s = (int32_t)v;
+    if (n & 32) { c->ca = s < 0; return (uint32_t)(s >> 31); }
+    n &= 31;
+    c->ca = s < 0 && (v & ((1u << n) - 1));
+    return (uint32_t)(s >> n);
+}
+static inline uint32_t rt_adc(Ctx *c, uint32_t a, uint32_t b, uint32_t carry)
+{
+    uint64_t v = (uint64_t)a + b + carry;
+    c->ca = (uint8_t)(v >> 32);
+    return (uint32_t)v;
+}
+/* Division by zero, and 0x80000000 / -1, leave the sign's fill in the register on this CPU family */
+static inline uint32_t rt_divw(uint32_t a, uint32_t b)
+{
+    if (!b || (a == 0x80000000u && b == 0xFFFFFFFFu)) return (uint32_t)((int32_t)a >> 31);
+    return (uint32_t)((int32_t)a / (int32_t)b);
+}
+static inline uint32_t rt_divwu(uint32_t a, uint32_t b) { return b ? a / b : 0; }
+
+static inline void rt_cmp(Ctx *c, int n, int32_t a, int32_t b) { c->cr[n] = (uint8_t)((a < b ? 8 : a > b ? 4 : 2) | c->so); }
+static inline void rt_cmpl(Ctx *c, int n, uint32_t a, uint32_t b) { c->cr[n] = (uint8_t)((a < b ? 8 : a > b ? 4 : 2) | c->so); }
+static inline void rt_cr0(Ctx *c, uint32_t v) { rt_cmp(c, 0, (int32_t)v, 0); }
+static inline int rt_crbit(Ctx *c, int n) { return c->cr[n >> 2] >> (3 - (n & 3)) & 1; }
+static inline void rt_setcrbit(Ctx *c, int n, int v)
+{
+    int m = 8 >> (n & 3);
+    c->cr[n >> 2] = (uint8_t)(v ? c->cr[n >> 2] | m : c->cr[n >> 2] & ~m);
+}
+static inline uint32_t rt_mfcr(Ctx *c)
+{
+    uint32_t v = 0;
+    for (int i = 0; i < 8; i++) v = v << 4 | c->cr[i];
+    return v;
+}
+static inline void rt_mtcrf(Ctx *c, int fields, uint32_t v)
+{
+    for (int i = 0; i < 8; i++)
+        if (fields & (0x80 >> i)) c->cr[i] = v >> (28 - 4 * i) & 15;
+}
+static inline uint32_t rt_mfxer(Ctx *c)
+{
+    return (uint32_t)c->so << 31 | (uint32_t)c->ov << 30 | (uint32_t)c->ca << 29 | c->xer_count;
+}
+static inline void rt_mtxer(Ctx *c, uint32_t v)
+{
+    c->so = v >> 31; c->ov = v >> 30 & 1; c->ca = v >> 29 & 1; c->xer_count = v & 127;
+}
+static inline void rt_mcrxr(Ctx *c, int n)
+{
+    c->cr[n] = (uint8_t)(c->so << 3 | c->ov << 2 | c->ca << 1);
+    c->so = c->ov = c->ca = 0;
+}
+static inline int rt_trap(int to, uint32_t a, uint32_t b)
+{
+    return (to & 16 && (int32_t)a < (int32_t)b) || (to & 8 && (int32_t)a > (int32_t)b) || (to & 4 && a == b)
+        || (to & 2 && a < b) || (to & 1 && a > b);
+}
+static inline void rt_lswi(Ctx *c, int t, uint32_t ea, int n)
+{
+    for (int i = 0; i < n; i++) {
+        uint32_t *r = &c->r[(t + i / 4) & 31];
+        if (!(i & 3)) *r = 0;
+        *r |= (uint32_t)rt_r8(ea + i) << (24 - 8 * (i & 3));
+    }
+}
+static inline void rt_stswi(Ctx *c, int t, uint32_t ea, int n)
+{
+    for (int i = 0; i < n; i++) rt_w8(ea + i, (uint8_t)(c->r[(t + i / 4) & 31] >> (24 - 8 * (i & 3))));
+}
+
+/* ---- floating point ----
+ * A single-precision result goes to both halves of the register, as with HID2[PSE] set. */
+static inline void rt_fill(Ctx *c, int d, double v) { c->f[d].d = c->ps1[d].d = v; }
+
+#ifdef __powerpc__ /* the host's own instructions: one rounding, and the guest's NaNs */
+#define RT_FMA(name, insn) \
+    static inline double name(double a, double k, double b) { double v; __asm__(insn " %0,%1,%2,%3" : "=d"(v) : "d"(a), "d"(k), "d"(b)); return v; }
+RT_FMA(rt_madd, "fmadd") RT_FMA(rt_msub, "fmsub") RT_FMA(rt_nmadd, "fnmadd") RT_FMA(rt_nmsub, "fnmsub")
+RT_FMA(rt_madd1, "fmadds") RT_FMA(rt_msub1, "fmsubs") RT_FMA(rt_nmadd1, "fnmadds") RT_FMA(rt_nmsub1, "fnmsubs")
+#else /* for tests on a PC: singles round twice, so the last bit can differ in rare cases */
+static inline double rt_madd(double a, double k, double b) { return fma(a, k, b); }
+static inline double rt_msub(double a, double k, double b) { return fma(a, k, -b); }
+static inline double rt_nmadd(double a, double k, double b) { return -fma(a, k, b); }
+static inline double rt_nmsub(double a, double k, double b) { return -fma(a, k, -b); }
+static inline double rt_madd1(double a, double k, double b) { return (float)rt_madd(a, k, b); }
+static inline double rt_msub1(double a, double k, double b) { return (float)rt_msub(a, k, b); }
+static inline double rt_nmadd1(double a, double k, double b) { return (float)rt_nmadd(a, k, b); }
+static inline double rt_nmsub1(double a, double k, double b) { return (float)rt_nmsub(a, k, b); }
+#endif
+static inline double rt_add1(double a, double k, double b) { (void)k; return (float)(a + b); }
+static inline double rt_sub1(double a, double k, double b) { (void)k; return (float)(a - b); }
+static inline double rt_div1(double a, double k, double b) { (void)k; return (float)(a / b); }
+static inline double rt_mul1(double a, double k, double b) { (void)b; return (float)(a * k); }
+static inline double rt_add(double a, double k, double b) { (void)k; return a + b; }
+static inline double rt_sub(double a, double k, double b) { (void)k; return a - b; }
+static inline double rt_div(double a, double k, double b) { (void)k; return a / b; }
+static inline double rt_mul(double a, double k, double b) { (void)b; return a * k; }
+/* Both halves are computed before either is written: d may be a source */
+#define RT_FP(op) \
+    static inline void rt_f##op(Ctx *c, int d, int a, int b, int k) { c->f[d].d = rt_##op(c->f[a].d, c->f[k].d, c->f[b].d); } \
+    static inline void rt_f##op##s(Ctx *c, int d, int a, int b, int k) { rt_fill(c, d, rt_##op##1(c->f[a].d, c->f[k].d, c->f[b].d)); } \
+    static inline void rt_ps_##op(Ctx *c, int d, int a, int b, int k) { \
+        double x = rt_##op##1(c->f[a].d, c->f[k].d, c->f[b].d), y = rt_##op##1(c->ps1[a].d, c->ps1[k].d, c->ps1[b].d); \
+        c->f[d].d = x; c->ps1[d].d = y; }
+RT_FP(add) RT_FP(sub) RT_FP(mul) RT_FP(div) RT_FP(madd) RT_FP(msub) RT_FP(nmadd) RT_FP(nmsub)
+
+static inline void rt_fcmp(Ctx *c, int n, double a, double b) { c->cr[n] = a < b ? 8 : a > b ? 4 : a == b ? 2 : 1; }
+static inline void rt_frsp(Ctx *c, int d, int b) { rt_fill(c, d, (float)c->f[b].d); }
+/* The estimates are given exactly: the guest's are good to 12 bits, and its code refines them */
+static inline void rt_fres(Ctx *c, int d, int b) { rt_fill(c, d, (float)(1.0 / c->f[b].d)); }
+static inline void rt_frsqrte(Ctx *c, int d, int b) { c->f[d].d = 1.0 / sqrt(c->f[b].d); }
+static inline void rt_fctiw(Ctx *c, int d, int b, int trunc_)
+{
+    double v = c->f[b].d;
+    uint32_t i;
+    if (!(v > -2147483649.0)) i = 0x80000000u; /* NaN too */
+    else {
+        if (trunc_ || (c->fpscr & 3) == 1) v = trunc(v);
+        else if ((c->fpscr & 3) == 2) v = ceil(v);
+        else if ((c->fpscr & 3) == 3) v = floor(v);
+        else v = nearbyint(v);
+        i = v >= 2147483647.0 ? 0x7FFFFFFFu : v <= -2147483648.0 ? 0x80000000u : (uint32_t)(int32_t)v;
+    }
+    c->f[d].u = 0xFFF8000000000000ull | i;
+}
+static inline void rt_mtfsf(Ctx *c, int fields, uint32_t v)
+{
+    for (int i = 0; i < 8; i++)
+        if (fields & (0x80 >> i)) c->fpscr = (c->fpscr & ~(0xF0000000u >> 4 * i)) | (v & (0xF0000000u >> 4 * i));
+}
+static inline float rt_f32(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
+static inline uint32_t rt_u32(double d) { float f = (float)d; uint32_t u; memcpy(&u, &f, 4); return u; }
+static inline void rt_lfs(Ctx *c, int d, uint32_t ea) { rt_fill(c, d, rt_f32(rt_r32(ea))); }
+static inline void rt_stfs(Ctx *c, int d, uint32_t ea) { rt_w32(ea, rt_u32(c->f[d].d)); }
+
+/* ---- paired singles ---- */
+#define RT_PS(name, x_, y_) \
+    static inline void rt_ps_##name(Ctx *c, int d, int a, int b, int k) { \
+        double a0 = c->f[a].d, a1 = c->ps1[a].d, b0 = c->f[b].d, b1 = c->ps1[b].d, k0 = c->f[k].d, k1 = c->ps1[k].d; \
+        (void)a0; (void)a1; (void)b0; (void)b1; (void)k0; (void)k1; \
+        c->f[d].d = (x_); c->ps1[d].d = (y_); }
+RT_PS(sum0, (float)(a0 + b1), k1)
+RT_PS(sum1, k0, (float)(a0 + b1))
+RT_PS(muls0, (float)(a0 * k0), (float)(a1 * k0))
+RT_PS(muls1, (float)(a0 * k1), (float)(a1 * k1))
+RT_PS(madds0, rt_madd1(a0, k0, b0), rt_madd1(a1, k0, b1))
+RT_PS(madds1, rt_madd1(a0, k1, b0), rt_madd1(a1, k1, b1))
+RT_PS(sel, a0 >= 0.0 ? k0 : b0, a1 >= 0.0 ? k1 : b1)
+RT_PS(res, (float)(1.0 / b0), (float)(1.0 / b1))
+RT_PS(rsqrte, (float)(1.0 / sqrt(b0)), (float)(1.0 / sqrt(b1)))
+#define RT_PSU(name, x_, y_) \
+    static inline void rt_ps_##name(Ctx *c, int d, int a, int b) { \
+        uint64_t a0 = c->f[a].u, a1 = c->ps1[a].u, b0 = c->f[b].u, b1 = c->ps1[b].u; \
+        (void)a0; (void)a1; (void)b0; (void)b1; c->f[d].u = (x_); c->ps1[d].u = (y_); }
+RT_PSU(neg, b0 ^ RT_SIGN, b1 ^ RT_SIGN) RT_PSU(mr, b0, b1)
+RT_PSU(nabs, b0 | RT_SIGN, b1 | RT_SIGN) RT_PSU(abs, b0 & ~RT_SIGN, b1 & ~RT_SIGN)
+RT_PSU(merge00, a0, b0) RT_PSU(merge01, a0, b1) RT_PSU(merge10, a1, b0) RT_PSU(merge11, a1, b1)
+
+/* Quantized loads and stores: a GQR gives the type (0 float, 4 u8, 5 u16, 6 s8, 7 s16) and a scale of 2^-n */
+double rt_dequantize(uint32_t ea, int type, int scale);
+void rt_quantize(uint32_t ea, double v, int type, int scale);
+static inline int rt_qsize(int type) { return !(type & 4) ? 4 : type & 1 ? 2 : 1; }
+
+static inline void rt_psq_l(Ctx *c, int d, uint32_t ea, int one, int i)
+{
+    int type = c->gqr[i] >> 16 & 7, scale = c->gqr[i] >> 24 & 63;
+    if (__builtin_expect(!type, 1)) {
+        c->f[d].d = rt_f32(rt_r32(ea));
+        c->ps1[d].d = one ? 1.0 : rt_f32(rt_r32(ea + 4));
+    } else {
+        c->f[d].d = rt_dequantize(ea, type, scale);
+        c->ps1[d].d = one ? 1.0 : rt_dequantize(ea + rt_qsize(type), type, scale);
+    }
+}
+static inline void rt_psq_st(Ctx *c, int d, uint32_t ea, int one, int i)
+{
+    int type = c->gqr[i] & 7, scale = c->gqr[i] >> 8 & 63;
+    if (__builtin_expect(!type, 1)) {
+        rt_w32(ea, rt_u32(c->f[d].d));
+        if (!one) rt_w32(ea + 4, rt_u32(c->ps1[d].d));
+    } else {
+        rt_quantize(ea, c->f[d].d, type, scale);
+        if (!one) rt_quantize(ea + rt_qsize(type), c->ps1[d].d, type, scale);
+    }
+}

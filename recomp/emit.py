@@ -1,0 +1,276 @@
+"""Broadway (PowerPC 750CL) instructions to C.
+
+A guest function becomes `void f_XXXXXXXX(Ctx *c)`. Branches inside it are gotos, `bl` is a C call, `blr` a return,
+and a branch out of it a tail call. The meaning of anything longer than an expression is in runtime/ppc_rt.h.
+"""
+from __future__ import annotations
+
+SPR = {1: "xer", 8: "lr", 9: "ctr"}
+
+
+def bits(w: int, first: int, last: int) -> int:
+    """Bits first..last, numbered as IBM does: 0 is the most significant."""
+    return (w >> (31 - last)) & ((1 << (last - first + 1)) - 1)
+
+
+def sext(v: int, n: int) -> int:
+    return v - (1 << n) if v >> (n - 1) else v
+
+
+def mask(mb: int, me: int) -> int:
+    a, b = 0xFFFFFFFF >> mb, (0xFFFFFFFF << (31 - me)) & 0xFFFFFFFF
+    return a & b if mb <= me else a | b
+
+
+def r(n: int) -> str:
+    return f"c->r[{n}]"
+
+
+def branch_target(w: int, pc: int) -> int | None:
+    """Target of a direct branch."""
+    op = w >> 26
+    if op == 18:
+        d = sext(w & 0x03FFFFFC, 26)
+    elif op == 16:
+        d = sext(w & 0xFFFC, 16)
+    else:
+        return None
+    return (d if w & 2 else pc + d) & 0xFFFFFFFF
+
+
+def condition(w: int) -> str:
+    """C condition of a bc/bclr/bcctr; counts CTR down when the instruction does."""
+    bo, bi = bits(w, 6, 10), bits(w, 11, 15)
+    parts = []
+    if not bo & 4:
+        parts.append(f"(--c->ctr {'==' if bo & 2 else '!='} 0)")
+    if not bo & 16:
+        t = f"(c->cr[{bi >> 2}] & {8 >> (bi & 3)})"
+        parts.append(t if bo & 8 else f"!{t}")
+    # CTR first: it counts down whatever the CR bit says
+    return " && ".join(parts)
+
+
+# X/XO forms: value of the destination register
+ARITH = {
+    266: "{a} + {b}", 40: "{b} - {a}", 235: "{a} * {b}",
+    75: "(uint32_t)(((int64_t)(int32_t){a} * (int32_t){b}) >> 32)",
+    11: "(uint32_t)(((uint64_t){a} * {b}) >> 32)",
+    491: "rt_divw({a}, {b})", 459: "rt_divwu({a}, {b})", 104: "0u - {a}",
+    10: "rt_adc(c, {a}, {b}, 0)", 138: "rt_adc(c, {a}, {b}, c->ca)",
+    8: "rt_adc(c, ~{a}, {b}, 1)", 136: "rt_adc(c, ~{a}, {b}, c->ca)",
+    202: "rt_adc(c, {a}, 0, c->ca)", 234: "rt_adc(c, {a}, 0xFFFFFFFFu, c->ca)",
+    200: "rt_adc(c, ~{a}, 0, c->ca)", 232: "rt_adc(c, ~{a}, 0xFFFFFFFFu, c->ca)",
+}
+LOGIC = {
+    28: "{s} & {b}", 60: "{s} & ~{b}", 444: "{s} | {b}", 412: "{s} | ~{b}", 316: "{s} ^ {b}",
+    124: "~({s} | {b})", 476: "~({s} & {b})", 284: "~({s} ^ {b})",
+    24: "rt_slw({s}, {b})", 536: "rt_srw({s}, {b})", 792: "rt_sraw(c, {s}, {b})",
+    26: "rt_cntlzw({s})", 954: "(uint32_t)(int32_t)(int8_t){s}", 922: "(uint32_t)(int32_t)(int16_t){s}",
+}
+CROPS = {257: "x & y", 129: "x & !y", 289: "x == y", 225: "!(x & y)", 33: "!(x | y)", 449: "x | y", 417: "x | !y",
+         193: "x ^ y"}
+# D-form opcode and X-form extended opcode -> (kind, updates RA)
+MEM_D = {32: "lwz", 33: "lwzu", 34: "lbz", 35: "lbzu", 36: "stw", 37: "stwu", 38: "stb", 39: "stbu", 40: "lhz",
+         41: "lhzu", 42: "lha", 43: "lhau", 44: "sth", 45: "sthu", 48: "lfs", 49: "lfsu", 50: "lfd", 51: "lfdu",
+         52: "stfs", 53: "stfsu", 54: "stfd", 55: "stfdu"}
+MEM_X = {23: "lwz", 55: "lwzu", 87: "lbz", 119: "lbzu", 151: "stw", 183: "stwu", 215: "stb", 247: "stbu", 279: "lhz",
+         311: "lhzu", 343: "lha", 375: "lhau", 407: "sth", 439: "sthu", 535: "lfs", 567: "lfsu", 599: "lfd",
+         631: "lfdu", 663: "stfs", 695: "stfsu", 727: "stfd", 759: "stfdu", 983: "stfiwx",
+         534: "lwbrx", 790: "lhbrx", 662: "stwbrx", 918: "sthbrx"}
+ACCESS = {
+    "lwz": "c->r[{t}] = rt_r32(ea);", "lbz": "c->r[{t}] = rt_r8(ea);", "lhz": "c->r[{t}] = rt_r16(ea);",
+    "lha": "c->r[{t}] = (uint32_t)(int32_t)(int16_t)rt_r16(ea);",
+    "stw": "rt_w32(ea, c->r[{t}]);", "stb": "rt_w8(ea, (uint8_t)c->r[{t}]);", "sth": "rt_w16(ea, (uint16_t)c->r[{t}]);",
+    "lwbrx": "c->r[{t}] = rt_swap32(rt_r32(ea));", "lhbrx": "c->r[{t}] = rt_swap16(rt_r16(ea));",
+    "stwbrx": "rt_w32(ea, rt_swap32(c->r[{t}]));", "sthbrx": "rt_w16(ea, rt_swap16((uint16_t)c->r[{t}]));",
+    "lfs": "rt_lfs(c, {t}, ea);", "lfd": "c->f[{t}].u = rt_r64(ea);",
+    "stfs": "rt_stfs(c, {t}, ea);", "stfd": "rt_w64(ea, c->f[{t}].u);", "stfiwx": "rt_w32(ea, (uint32_t)c->f[{t}].u);",
+}
+# Cache and ordering instructions with nothing to do: host caches are coherent for the guest's memory
+NOPS = {54: "dcbst", 86: "dcbf", 246: "dcbtst", 278: "dcbt", 470: "dcbi", 598: "sync", 854: "eieio", 982: "icbi"}
+
+A5 = {21: "add", 20: "sub", 18: "div", 25: "mul", 29: "madd", 28: "msub", 31: "nmadd", 30: "nmsub"}
+PS5 = {**A5, 10: "sum0", 11: "sum1", 12: "muls0", 13: "muls1", 14: "madds0", 15: "madds1", 23: "sel", 24: "res",
+       26: "rsqrte"}
+PS10 = {40: "neg", 72: "mr", 136: "nabs", 264: "abs", 528: "merge00", 560: "merge01", 592: "merge10", 624: "merge11"}
+
+
+def memory(kind: str, t: int, a: int, ea: str) -> str:
+    upd = kind[-1] == "u"
+    body = ACCESS[kind[:-1] if upd else kind].format(t=t)
+    # RA is written last: `stwu r1, -N(r1)` stores the old r1
+    return f"{{ uint32_t ea = {ea}; {body}{f' {r(a)} = ea;' if upd else ''} }}"
+
+
+def rc0(w: int, s: str, d: int) -> str:
+    return f"{s} rt_cr0(c, {r(d)});" if w & 1 else s
+
+
+def op31(w: int) -> str | None:
+    d, a, b = bits(w, 6, 10), bits(w, 11, 15), bits(w, 16, 20)
+    x10, x9 = bits(w, 21, 30), bits(w, 22, 30)
+    ea = f"{r(a)} + {r(b)}" if a else r(b)
+    if x10 in LOGIC:
+        return rc0(w, f"{r(a)} = {LOGIC[x10].format(s=r(d), b=r(b))};", a)
+    if x10 == 824:
+        return rc0(w, f"{r(a)} = rt_sraw(c, {r(d)}, {b});", a)
+    if x10 in MEM_X:
+        return memory(MEM_X[x10], d, a, ea)
+    if x10 in NOPS:
+        return f"/* {NOPS[x10]} */"
+    if x10 == 0:
+        return f"rt_cmp(c, {d >> 2}, (int32_t){r(a)}, (int32_t){r(b)});"
+    if x10 == 32:
+        return f"rt_cmpl(c, {d >> 2}, {r(a)}, {r(b)});"
+    if x10 == 4:
+        return f"if (rt_trap({d}, {r(a)}, {r(b)})) rt_fault(c, \"tw\", PC);"
+    if x10 == 1014:
+        return f"rt_dcbz({ea});"
+    if x10 == 20:  # one guest CPU, threads switch only in host calls: the reservation always holds
+        return f"{r(d)} = rt_r32({ea});"
+    if x10 == 150:
+        return f"rt_w32({ea}, {r(d)}); c->cr[0] = (uint8_t)(2 | c->so);"
+    if x10 == 19:
+        return f"{r(d)} = rt_mfcr(c);"
+    if x10 == 144:
+        return f"rt_mtcrf(c, {bits(w, 12, 19)}, {r(d)});"
+    if x10 == 512:
+        return f"rt_mcrxr(c, {d >> 2});"
+    if x10 in (339, 467, 371):
+        n = b << 5 | a
+        get, put = x10 != 467, SPR.get(n)
+        if put == "xer":
+            return f"{r(d)} = rt_mfxer(c);" if get else f"rt_mtxer(c, {r(d)});"
+        if put:
+            return f"{r(d)} = c->{put};" if get else f"c->{put} = {r(d)};"
+        if 912 <= n <= 919:
+            return f"{r(d)} = c->gqr[{n - 912}];" if get else f"c->gqr[{n - 912}] = {r(d)};"
+        return f"{r(d)} = rt_mfspr(c, {n});" if get else f"rt_mtspr(c, {n}, {r(d)});"
+    if x10 == 83:
+        return f"{r(d)} = c->msr;"
+    if x10 == 146:
+        return f"c->msr = {r(d)};"
+    if x10 == 597:
+        return f"rt_lswi(c, {d}, {r(a) if a else '0'}, {b or 32});"
+    if x10 == 725:
+        return f"rt_stswi(c, {d}, {r(a) if a else '0'}, {b or 32});"
+    if x9 in ARITH and x10 == x9:  # the forms that record overflow (OE) aren't translated
+        return rc0(w, f"{r(d)} = {ARITH[x9].format(a=r(a), b=r(b))};", d)
+    return None
+
+
+def psq(w: int, indexed: bool) -> str:
+    t, a = bits(w, 6, 10), bits(w, 11, 15)
+    if indexed:
+        xo = bits(w, 25, 30)
+        one, i, store, upd = bits(w, 21, 21), bits(w, 22, 24), xo in (7, 39), xo >= 38
+        off = r(bits(w, 16, 20))
+    else:
+        op = w >> 26
+        one, i, store, upd = bits(w, 16, 16), bits(w, 17, 19), op >= 60, bool(op & 1)
+        off = f"0x{sext(w & 0xFFF, 12) & 0xFFFFFFFF:X}u"
+    ea = f"{r(a)} + {off}" if a else off
+    u = f" {r(a)} = ea;" if upd else ""
+    return f"{{ uint32_t ea = {ea}; rt_psq_{'st' if store else 'l'}(c, {t}, ea, {one}, {i});{u} }}"
+
+
+def paired(w: int) -> str | None:
+    d, a, b, k = (bits(w, i, i + 4) for i in (6, 11, 16, 21))
+    x10, x5 = bits(w, 21, 30), w >> 1 & 31
+    if bits(w, 25, 30) in (6, 7, 38, 39):
+        return psq(w, True)
+    if w & 1:
+        return None
+    if x10 in PS10:
+        return f"rt_ps_{PS10[x10]}(c, {d}, {a}, {b});"
+    if x10 in (0, 32, 64, 96):
+        return f"rt_fcmp(c, {d >> 2}, c->{'ps1' if x10 >= 64 else 'f'}[{a}].d, c->{'ps1' if x10 >= 64 else 'f'}[{b}].d);"
+    if x10 == 1014:
+        return f"rt_dcbz({f'{r(a)} + ' if a else ''}{r(b)});"
+    if x5 in PS5:
+        return f"rt_ps_{PS5[x5]}(c, {d}, {a}, {b}, {k});"
+    return None
+
+
+def floating(w: int) -> str | None:
+    d, a, b, k = (bits(w, i, i + 4) for i in (6, 11, 16, 21))
+    x10, x5, single = bits(w, 21, 30), w >> 1 & 31, w >> 26 == 59
+    if w & 1:  # recording FPSCR's summary in CR1 isn't translated
+        return None
+    if x5 in A5:
+        return f"rt_f{A5[x5]}{'s' if single else ''}(c, {d}, {a}, {b}, {k});"
+    if single:
+        return f"rt_fres(c, {d}, {b});" if x5 == 24 else None
+    if x5 == 23:
+        return f"c->f[{d}] = c->f[{a}].d >= 0.0 ? c->f[{k}] : c->f[{b}];"
+    if x5 == 26:
+        return f"rt_frsqrte(c, {d}, {b});"
+    return {
+        0: f"rt_fcmp(c, {d >> 2}, c->f[{a}].d, c->f[{b}].d);", 32: f"rt_fcmp(c, {d >> 2}, c->f[{a}].d, c->f[{b}].d);",
+        12: f"rt_frsp(c, {d}, {b});", 14: f"rt_fctiw(c, {d}, {b}, 0);", 15: f"rt_fctiw(c, {d}, {b}, 1);",
+        40: f"c->f[{d}].u = c->f[{b}].u ^ RT_SIGN;", 72: f"c->f[{d}] = c->f[{b}];",
+        136: f"c->f[{d}].u = c->f[{b}].u | RT_SIGN;", 264: f"c->f[{d}].u = c->f[{b}].u & ~RT_SIGN;",
+        583: f"c->f[{d}].u = 0xFFF8000000000000ull | c->fpscr;",
+        711: f"rt_mtfsf(c, {bits(w, 7, 14)}, (uint32_t)c->f[{b}].u);",
+        38: f"c->fpscr |= 0x{0x80000000 >> d:X}u;", 70: f"c->fpscr &= ~0x{0x80000000 >> d:X}u;",
+    }.get(x10)
+
+
+def simple(w: int) -> str | None:
+    """C for an instruction that doesn't branch; None when it isn't translated."""
+    op, d, a = w >> 26, bits(w, 6, 10), bits(w, 11, 15)
+    imm, si = w & 0xFFFF, sext(w & 0xFFFF, 16) & 0xFFFFFFFF
+    if op == 14:
+        return f"{r(d)} = {f'{r(a)} + ' if a else ''}0x{si:X}u;"
+    if op == 15:
+        return f"{r(d)} = {f'{r(a)} + ' if a else ''}0x{imm << 16:X}u;"
+    if op in MEM_D:
+        return memory(MEM_D[op], d, a, f"{r(a)} + 0x{si:X}u" if a else f"0x{si:X}u")
+    if op in (24, 25, 26, 27, 28, 29):
+        v = imm << 16 if op & 1 else imm
+        if w == 0x60000000:
+            return "/* nop */"
+        s = f"{r(a)} = {r(d)} {'|' if op < 26 else '^' if op < 28 else '&'} 0x{v:X}u;"
+        return s + f" rt_cr0(c, {r(a)});" if op >= 28 else s
+    if op == 31:
+        return op31(w)
+    if op in (20, 21, 23):
+        b, m = bits(w, 16, 20), mask(bits(w, 21, 25), bits(w, 26, 30))
+        rot = f"rt_rotl({r(d)}, {f'{r(b)} & 31' if op == 23 else b})"
+        s = f"({r(a)} & 0x{~m & 0xFFFFFFFF:X}u) | ({rot} & 0x{m:X}u)" if op == 20 else f"{rot} & 0x{m:X}u"
+        return rc0(w, f"{r(a)} = {s};", a)
+    if op == 10:
+        return f"rt_cmpl(c, {d >> 2}, {r(a)}, 0x{imm:X}u);"
+    if op == 11:
+        return f"rt_cmp(c, {d >> 2}, (int32_t){r(a)}, (int32_t)0x{si:X}u);"
+    if op == 7:
+        return f"{r(d)} = {r(a)} * 0x{si:X}u;"
+    if op == 8:
+        return f"{r(d)} = rt_adc(c, ~{r(a)}, 0x{si:X}u, 1);"
+    if op in (12, 13):
+        return f"{r(d)} = rt_adc(c, {r(a)}, 0x{si:X}u, 0);" + (f" rt_cr0(c, {r(d)});" if op == 13 else "")
+    if op == 3:
+        return f"if (rt_trap({d}, {r(a)}, 0x{si:X}u)) rt_fault(c, \"twi\", PC);"
+    if op in (46, 47):
+        ea = f"{f'{r(a)} + ' if a else ''}0x{si:X}u"
+        body = "c->r[i] = rt_r32(ea)" if op == 46 else "rt_w32(ea, c->r[i])"
+        return f"{{ uint32_t ea = {ea}; for (int i = {d}; i < 32; i++, ea += 4) {body}; }}"
+    if op in (56, 57, 60, 61):
+        return psq(w, False)
+    if op == 4:
+        return paired(w)
+    if op in (59, 63):
+        return floating(w)
+    if op == 17:
+        return "rt_syscall(c);"
+    if op == 19:
+        xo = bits(w, 21, 30)
+        if xo == 150:
+            return "/* isync */"
+        if xo == 0:
+            return f"c->cr[{d >> 2}] = c->cr[{a >> 2}];"
+        if xo in CROPS:
+            return (f"{{ int x = rt_crbit(c, {a}), y = rt_crbit(c, {bits(w, 16, 20)}); "
+                    f"rt_setcrbit(c, {d}, {CROPS[xo]}); }}")
+    return None
