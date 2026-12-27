@@ -416,6 +416,8 @@ static void buttons(void)
     quad(100, 200, 64, 64, -1, 0xFFFFFFFF);  /* all of the sheet: the button is where the part was */
     BP(0x74, 0);
     quad(200, 200, 64, 64, -1, 0xFFFFFFFF);
+    quad(352, 362, 32, 24, -1, 0xFFFFFFFF);  /* where the title has its A: the log says so, once */
+    quad(352, 362, 32, 24, -1, 0xFFFFFFFF);
     go();
     uint8_t p[4];
     pixel(115, 232, p);

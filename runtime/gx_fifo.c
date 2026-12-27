@@ -427,6 +427,52 @@ static int start_jobs(int threads)
     return 1;
 }
 
+static uint32_t map_reg(int map, uint32_t r);
+
+/* To find the title's "PRESS A", which isn't one of the game's sprites: where a tester sees the A, the log gets the
+ * textured rectangles that cover it, each with its part of the texture. In tests and in Xenia only. */
+static void look(uint32_t kind, const uint8_t *p, uint32_t n)
+{
+    static struct { uint32_t image, u, v; } seen[24];
+    static uint32_t count_;
+    static int on = -1;
+    if (count_ == 24 || n != 4 || kind > 4 || !(xf[0x1026] & 1) || fmt.matrices || fmt.position.mode != 1 || fmt.coord[0].mode != 1 ||
+        fmt.normal.mode || (fmt.position.format != 3 && fmt.position.format != 4) || fmt.coord[0].format != 4 || fmt.coord[0].count != 2) return;
+    if (on < 0) on = rt_extras() != NULL;
+    if (!on) return;
+    uint32_t m = 4 * (cp[0x30] & 63), wide = fmt.position.format == 4, coord = fmt.position.count * (wide ? 4 : 2);
+    for (int i = 0; i < 2; i++) coord += SIZE(fmt.color[i], color_bytes(fmt.color[i].format));
+    float lo[4] = {1e9f, 1e9f, 1e9f, 1e9f}, hi[4] = {-1e9f, -1e9f, -1e9f, -1e9f};
+    for (uint32_t i = 0; i < n; i++, p += fmt.size) {
+        float in[3] = {0}, at[4];
+        for (uint32_t k = 0; k < fmt.position.count; k++)
+            in[k] = wide ? rt_f32(be(p + 4 * k, 4)) : (float)(int16_t)be(p + 2 * k, 2) / (float)(1u << fmt.position.shift);
+        for (uint32_t k = 0; k < 2; k++) {
+            float e = xff(m + 4 * k) * in[0] + xff(m + 4 * k + 1) * in[1] + xff(m + 4 * k + 2) * in[2] + xff(m + 4 * k + 3);
+            e = e * xff(0x1020 + 2 * k) + xff(0x1021 + 2 * k);
+            at[k] = 500 + (k ? -500 : 500) * e;         /* in thousandths of the screen */
+            at[2 + k] = rt_f32(be(p + coord + 4 * k, 4));
+        }
+        for (int k = 0; k < 4; k++) { if (at[k] < lo[k]) lo[k] = at[k]; if (at[k] > hi[k]) hi[k] = at[k]; }
+    }
+    if (!(lo[0] < 600 && hi[0] > 540 && lo[1] < 845 && hi[1] > 790 && hi[1] - lo[1] < 150)) return;
+    uint32_t image = map_reg(0, 8), tlut = map_reg(0, 0x18), addr = (map_reg(0, 0x14) & 0xFFFFFF) << 5;
+    GxTexture t = {.addr = addr, .width = (image & 0x3FF) + 1, .height = (image >> 10 & 0x3FF) + 1, .format = image >> 20 & 15, .levels = 1};
+    if (t.format >= 8 && t.format <= 10) { t.palette = tmem + ((tlut & 0x3FF) << 9); t.palette_format = tlut >> 10 & 3; }
+    float w = hi[2] > 4 || hi[3] > 4 ? 1 : (float)t.width, h = w == 1 ? 1 : (float)t.height;
+    int box[4] = {(int)(lo[2] * w + .5f), (int)(lo[3] * h + .5f), (int)(hi[2] * w + .5f), (int)(hi[3] * h + .5f)};
+    for (int k = 0; k < 4; k++) { int most = (int)(k & 1 ? t.height : t.width); box[k] = box[k] < 0 ? 0 : box[k] > most ? most : box[k]; }
+    for (uint32_t i = 0; i < count_; i++) if (seen[i].image == addr && seen[i].u == (uint32_t)box[0] && seen[i].v == (uint32_t)box[1]) return;
+    seen[count_].image = addr;
+    seen[count_].u = (uint32_t)box[0];
+    seen[count_++].v = (uint32_t)box[1];
+    rt_log("[press] %d,%d to %d,%d of the screen; texture %08X, %ux%u, format %u, its %d,%d to %d,%d\n", (int)lo[0], (int)lo[1], (int)hi[0], (int)hi[1],
+           addr, t.width, t.height, t.format, box[0], box[1], box[2], box[3]);
+    int right = box[2] - box[0] > 256 ? box[0] + 256 : box[2], bottom = box[3] - box[1] > 64 ? box[1] + 64 : box[3];
+    for (int y = box[1]; y < bottom; y += 16)
+        gx_texture_part(&t, (const uint32_t[]){(uint32_t)box[0] | (uint32_t)y << 12, (uint32_t)right | (uint32_t)(y + 16 < bottom ? y + 16 : bottom) << 12, 998});
+}
+
 static void draw(uint32_t kind, const uint8_t *p, uint32_t n, int stays) /* whether p is in the game's memory */
 {
     static uint32_t warned;
@@ -434,6 +480,7 @@ static void draw(uint32_t kind, const uint8_t *p, uint32_t n, int stays) /* whet
     count.draws++;
     if (!fmt.position.mode || !n) return;
     if ((bp[0] >> 14 & 3) == 3 && !primitive) return;       /* both faces culled */
+    look(kind, p, n);
     if (n * 3 > MAX_INDICES || n > MAX_VERTICES) { if (!warned++) rt_log("[gx] a draw of %u vertices is too big\n", n); return; }
     uint32_t bytes = n * fmt.size + 16, more = index_count(kind, n); /* a vertex's numbers are read 16 bytes at a time */
     if (batch.words + n * fmt.stride > MAX_WORDS || batch.vertices + n > MAX_VERTICES || batch.indices + more > MAX_INDICES || primitive != batch.primitive) flush();
@@ -572,7 +619,10 @@ static GpuProgram *program(void)
 }
 
 static GxTextureUse uses[8];
-static uint32_t map_reg(int map, uint32_t r) { return bp[(map < 4 ? 0x80 : 0xA0) + r + (map & 3)]; }
+static uint32_t map_reg(int map, uint32_t r)
+{
+    return bp[(map < 4 ? 0x80 : 0xA0) + r + (map & 3)];
+}
 
 static int sheet; /* 1 + the slot whose texture is to be kept as a picture */
 static int whole; /* the next texture goes to the log, all of it */

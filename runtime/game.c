@@ -8,6 +8,7 @@ void orig_glare_filter_capture(Ctx *c);
 void orig_GXDrawDone(Ctx *c);
 void orig_get_option_cfg__FUc(Ctx *c);
 void orig_get_arena_cfg__FUcUc(Ctx *c);
+void orig_strap_task(Ctx *c);
 void orig_put_button_icon_tex__FsssUlUcUcUs(Ctx *c);
 void orig_draw_sprite__FRC10_SPR_DATA_PC10_mh_ivec2_(Ctx *c);
 void guest_GXSetTexCopySrc(Ctx *c);
@@ -78,16 +79,30 @@ void hle_GXDrawDone(Ctx *c)
  * The console's setting, which the game has a view and a layout of its own for: 1 is 16:9. */
 void hle_SCGetAspectRatio(Ctx *c) { c->r[3] = 1; }
 
+/* ---- the start ----
+ * The console's notice about the Wii Remote's strap comes first, for ten seconds or until a button. The task that shows it
+ * also loads and checks the save: its steps 2, to fade it in, and 3, to wait, are left out, and step 4, the way out,
+ * starts at its last picture, when the notice is already clear. */
+void hle_strap_task(Ctx *c)
+{
+    uint32_t task = c->r[3], step = rt_r8(task + 8);
+    if (step == 2 || step == 3) { rt_w8(task + 8, 4); rt_w16(task + 12, 20); }
+    orig_strap_task(c);
+}
+
 /* ---- the buttons that the game shows ----
  * Option 7 is the controller: 0 the Wii Remote, 1 and 2 the Classic Controller's two kinds. The game shows the buttons
  * of what it says, and it starts at 0 whatever is connected. The pad is always a Classic Controller here, whose letters
  * are the Xbox's, so for 0 the game hears 2, which plays the same. Not from option_cfg_eq_ck: there 0 lets the pad
- * rumble. */
+ * rumble.
+ * Option 4 is how the pointer of the lists moves: 0 by aiming the Remote, 1 by its directional pad. There is nothing to
+ * aim here, so the pointer hears 1; rt_pad.c gives it the Remote's buttons. */
 void hle_get_option_cfg__FUc(Ctx *c)
 {
     uint32_t option = c->r[3] & 255, from = c->lr;
     orig_get_option_cfg__FUc(c);
     if (option == 7 && !c->r[3] && !strstr(rt_name(from), "option_cfg_eq_ck")) c->r[3] = 2;
+    if (option == 4 && strstr(rt_name(from), "ainpc_page")) c->r[3] = 1;
 }
 
 void hle_get_arena_cfg__FUcUc(Ctx *c) /* (player, option): the same in the arena */
@@ -108,6 +123,7 @@ static const struct { uint8_t icon; int16_t u0, v0, u1, v1; } drawings[] = {
     {ICON_A, 228, 207, 249, 229},            /* b */
     {ICON_X, 225, 27, 251, 53}, {ICON_X, 228, 229, 250, 251}, /* y */
     {ICON_LB, 199, 32, 225, 52}, {ICON_RB, 207, 188, 236, 207},
+    {ICON_CLICK, 31, 46, 52, 67},            /* the Remote's B, which opens the pointer */
     {ICON_DPAD, 138, 108, 162, 133},
     {ICON_START, 30, 23, 52, 45}, {ICON_BACK, 8, 23, 30, 45},
 };

@@ -43,6 +43,10 @@ Os botões seguem a posição que têm no Classic Controller, e a tela mostra os
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Xbox 360 | B | A | Y | X | LB | RB | LT | RT | Start | Back |
 
+Em listas como a do Armory, o jogo mostra "Pointer": segure o analógico esquerdo apertado, mova o ponteiro com o direito (ou
+com o direcional) e escolha com B. No Wii isso era o B do Wii Remote. O aviso da correia do Wii Remote, ao abrir o jogo, é
+pulado.
+
 O brilho que o jogo põe sobre a cena, uma cópia borrada dela, vem desligado, para a imagem ficar nítida: um arquivo
 `brilho.txt`, mesmo vazio, na pasta do jogo o traz de volta.
 
@@ -89,10 +93,11 @@ python3 tests/run_tests.py
 - O controle entra no lugar da biblioteca do Wii Remote (`runtime/rt_pad.c`).
 - `runtime/game.c` ajuda funções do próprio jogo: o brilho sobre a cena, que lia pixels da tela um a um, é feito na GPU;
   o jogo é avisado de que a tela é 16:9 e usa a câmera e o layout que já tem para ela; e os botões mostrados são os do
-  Classic Controller. Os que estão na tabela `drawings` saem como os do Xbox 360: A, B, X, LB, RB, Start, Back e
-  o direcional. Faltam o Y (o X do Classic Controller), LT e RT. `tools/icones.py` põe os `.png` no programa, e `runtime/gx_icon.c` os entrega à GPU.
+  Classic Controller. Os que estão na tabela `drawings` saem como os do Xbox 360: A, B, X, LB, RB, Start, Back,
+  o direcional e o analógico esquerdo apertado (o B do Wii Remote). Faltam o Y (o X do Classic Controller), LT e RT. `tools/icones.py` põe os `.png` no programa, e `runtime/gx_icon.c` os entrega à GPU.
 - No teste no PC e no Xenia, o log também traz, em linhas `[drawing]`, o desenho dos botões e, com o
-  número 999, a folha inteira deles.
+  número 999, a folha inteira deles. As linhas `[press]` dizem o que é desenhado onde o título mostra "PRESS A", que ainda
+  aparece com o botão do Wii.
 - Para achar os outros botões, o teste no PC (em `capturas`) e o Xenia (em `cache\folhas`) guardam as folhas de sprites
   que o jogo usa, `folha_*`, e a lista das partes desenhadas, `folhas.txt`. O console não grava nada disso.
 - A linha `[time]` do log diz quanto o jogo, o renderizador e a thread da GPU levam por quadro.

@@ -1,6 +1,9 @@
 /* The controller: the SDK's Wii Remote layer (WPAD) replaced by one that finds an Xbox 360 pad on channel 0 and
  * shows it as a Classic Controller. The game's KPAD library and its own pad code run on top as they are.
  * Buttons go by place, not by letter: the Classic Controller has A on the right and B below, X above and Y on the left.
+ * The Remote itself, in the other hand, has one use then: its B, held, opens a pointer over some lists, which its
+ * directional pad moves and its A picks with. That is the left stick, held down: the right stick, or the pad, moves the
+ * pointer, and the button that is the Classic Controller's A picks.
  * runtime/game.c draws the 360's button of the same place where the game shows one of those. */
 #include "rt_sys.h"
 #include <stdlib.h>
@@ -11,6 +14,19 @@
 enum { CLASSIC = 2, SAMPLE_BYTES = 0x36, SAMPLE_TICKS = TB_HZ / 200, NO_PAD = -1 };
 enum { CL_UP = 1, CL_LEFT = 2, CL_ZR = 4, CL_X = 8, CL_A = 0x10, CL_Y = 0x20, CL_B = 0x40, CL_ZL = 0x80, CL_R = 0x200,
        CL_PLUS = 0x400, CL_HOME = 0x800, CL_MINUS = 0x1000, CL_L = 0x2000, CL_DOWN = 0x4000, CL_RIGHT = 0x8000 };
+enum { RC_LEFT = 1, RC_RIGHT = 2, RC_DOWN = 4, RC_UP = 8, RC_B = 0x400, RC_A = 0x800 };
+
+/* The Remote's buttons while its B is held, from the Classic Controller's and the right stick, of 360 */
+static uint32_t remote(uint32_t b, int x, int y)
+{
+    uint32_t r = RC_B;
+    if (b & CL_A) r |= RC_A;
+    if (b & CL_LEFT || x < -120) r |= RC_LEFT;
+    if (b & CL_RIGHT || x > 120) r |= RC_RIGHT;
+    if (b & CL_DOWN || y < -120) r |= RC_DOWN;
+    if (b & CL_UP || y > 120) r |= RC_UP;
+    return r;
+}
 
 static struct {
     int connected, dpd, speaker, motor, motor_off;
@@ -24,7 +40,7 @@ static void put16(uint32_t at, int v) { pad.sample[at] = (uint8_t)(v >> 8); pad.
 
 static void read_pad(void)
 {
-    uint32_t b = 0, lt = 0, rt = 0;
+    uint32_t b = 0, lt = 0, rt = 0, held = 0;
     int stick[4] = {0};
 #ifdef MHTRI360_XENON
     INPUT_STATE s;
@@ -36,6 +52,7 @@ static void read_pad(void)
         if (XamInputGetState(0, 0, &s)) absent = now + TB_HZ;
         else {
             for (unsigned i = 0; i < sizeof map / sizeof *map; i++) if (s.gamepad.buttons & map[i].from) b |= map[i].to;
+            held = s.gamepad.buttons & 0x40;
             lt = s.gamepad.left_trigger;
             rt = s.gamepad.right_trigger;
             const int16_t v[4] = {s.gamepad.thumb_lx, s.gamepad.thumb_ly, s.gamepad.thumb_rx, s.gamepad.thumb_ry};
@@ -47,10 +64,12 @@ static void read_pad(void)
     static int every = -1;
     if (every < 0) { const char *e = getenv("MHTRI360_PRESS"); every = e ? atoi(e) : 0; }
     if (every && rt_time_base() % (TB_HZ * (uint64_t)every) < TB_HZ / 4) b = CL_A;
+    held = getenv("MHTRI360_POINTER") != NULL; /* and this holds the left stick down */
 #endif
     if (lt > 60) b |= CL_ZL;
     if (rt > 60) b |= CL_ZR;
     memset(pad.sample, 0, sizeof pad.sample);
+    if (held) put16(0, (int)remote(b, stick[2], stick[3]));
     put16(6, 100);                      /* the remote lies still: one g */
     pad.sample[0x28] = CLASSIC;
     put16(0x2A, (int)b);

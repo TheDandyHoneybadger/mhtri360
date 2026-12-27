@@ -9,7 +9,7 @@ import sys
 import zlib
 from pathlib import Path
 
-ICONS = ("A", "B", "X", "Y", "START", "BACK", "LB", "RB", "LT", "RT", "DPAD")
+ICONS = ("A", "B", "X", "Y", "START", "BACK", "LB", "RB", "LT", "RT", "DPAD", "CLICK")
 SIDE = 64
 
 

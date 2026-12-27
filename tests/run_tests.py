@@ -399,10 +399,13 @@ wide 1
 buttons 21
 arena 201
 buttons 10
+pointer 20
+strap 14
 no pad 1
 pad 0
 kind 2
 samples
+remote 1024
 locked cache
 wrong 0
 read 1
@@ -472,7 +475,7 @@ def test_system(d: Path, rng: random.Random) -> None:
             run(*link, *CORE[:-1], ROOT / "runtime/gpu_gl.c", "-lEGL", "-lGL", "-lpthread", "-lm")
         else:
             run(*link, *CORE, "-lpthread", "-lm")
-        out = run(*emu, exe, disc, "60", timeout=90, env={**os.environ, "MHTRI360_SHOTS": str(disc)})
+        out = run(*emu, exe, disc, "60", timeout=90, env={**os.environ, "MHTRI360_SHOTS": str(disc), "MHTRI360_POINTER": "1"})
         shot = disc / "quadro_000001.bmp"
         if gl and shot.exists():  # halves, red and green, bottom row first and blue before green
             data = shot.read_bytes()[54 + 100 * 640 * 3:]
@@ -516,11 +519,13 @@ def test_graphics(d: Path) -> None:
         return
     run("gcc", "-std=gnu17", "-O1", *WARN, f"-I{ROOT / 'runtime'}", "-o", exe, *src, "-lEGL", "-lGL", "-lm")
     for how, args in (("alone", []), ("with two threads for the vertices", ["-", "2"])):
-        r = subprocess.run([exe, *args], capture_output=True, text=True, timeout=300)
+        r = subprocess.run([exe, *args], capture_output=True, text=True, timeout=300, env={**os.environ, "MHTRI360_SHOTS": str(d)})
         if r.returncode == 77:
             print("graphics: SKIPPED, no OpenGL 4.5 here")
         elif r.returncode:
             raise SystemExit(f"graphics, {how}: {r.stdout}{r.stderr}")
+        elif (r.stdout + r.stderr).count("[press] 550,793 to 600,846 of the screen; texture 00350000, 64x64, format 1, its 0,0 to 64,64") != 1:
+            raise SystemExit(f"graphics, {how}: the title's button isn't in the log, once:\n{r.stdout}{r.stderr}")
         else:
             print(f"graphics, {how}: {r.stdout.splitlines()[-1]}")
 

@@ -39,7 +39,7 @@ if(XSDK)
 	execute_process(COMMAND "${CMAKE_C_COMPILER}" -print-prog-name=cc1 OUTPUT_VARIABLE REAL_CC1 OUTPUT_STRIP_TRAILING_WHITESPACE)
 	configure_file(tools/cc1.sh.in "${AS_DIR}/cc1" @ONLY NEWLINE_STYLE UNIX FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
 	target_compile_options(mhtri360 PRIVATE "-B${AS_DIR}/")
-	xsdk_add_xex(mhtri360 NAME "mhtri360")
+	xsdk_add_xex(mhtri360 NAME "Monster Hunter Tri" TITLE_ID 0x4D485452) # an ID of its own, "MHTR", as xsdk's titles share one
 else()
 	if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
 		set_source_files_properties(runtime/gx_fifo.c PROPERTIES COMPILE_OPTIONS "-mssse3;-Wno-psabi") # vectors' bytes moved at once

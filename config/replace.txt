@@ -59,6 +59,7 @@ get_option_cfg__FUc
 get_arena_cfg__FUcUc
 draw_sprite__FRC10_SPR_DATA_PC10_mh_ivec2_
 put_button_icon_tex__FsssUlUcUcUs
+strap_task
 
 # modules: their code has to be found where the game puts it
 RSONotifyModuleLoaded

@@ -180,6 +180,13 @@ STUB void draw_sprite__FRC10_SPR_DATA_PC10_mh_ivec2_(const Sprite *s, const int 
 static u8 options[36];
 STUB u8 get_option_cfg__FUc(u8 i) { return options[i]; }
 STUB u8 get_arena_cfg__FUcUc(u8 player, u8 i) { (void)player; return options[i]; }
+STUB u8 ainpc_page_dpd_ready_ck(void) { return (u8)(get_option_cfg__FUc(4) + 1); } /* the lists' pointer asks how it moves */
+static u32 strap_steps;                      /* the notice's: shown in 2 and 3, left in 4 once its count is past 20 */
+STUB void strap_task(u8 *task)
+{
+    strap_steps = strap_steps * 10 + task[8];
+    if (task[8] == 4 ? ++*(short *)(task + 12) > 20 : task[8] < 5) task[8]++;
+}
 STUB u32 option_cfg_eq_ck(u8 player, u8 i, u8 v) { (void)player; return get_option_cfg__FUc(i) == v ? 1 : 0; }
 
 static void picture(void) /* the left half red, the right half green, by indexed 16-bit positions */
@@ -318,6 +325,10 @@ void guest_main(void)
     say_num("arena ", get_arena_cfg__FUcUc(0, 7) * 100u + glares);
     options[7] = 1;
     say_num("buttons ", get_option_cfg__FUc(7) * 10u + option_cfg_eq_ck(0, 7, 0) + get_option_cfg__FUc(6));
+    say_num("pointer ", ainpc_page_dpd_ready_ck() * 10u + get_option_cfg__FUc(4));
+    static u8 task[32] __attribute__((aligned(4)));
+    while (task[8] < 5) strap_task(task);
+    say_num("strap ", strap_steps);
     static u8 samples_[10][0x36] __attribute__((aligned(4)));
     u32 type = 0;
     WPADInit();
@@ -330,6 +341,7 @@ void guest_main(void)
     WPADSetAutoSamplingBuf(0, samples_, 10);
     for (u32 n = samples; samples < n + 25;) wait_for(8);
     say(samples_[WPADGetLatestIndexInBuf(0)][0x28] == 2 && samples_[9][0x28] == 2 && !samples_[9][0x29] ? "samples\n" : "no samples\n");
+    say_num("remote ", *(volatile u16 *)samples_[WPADGetLatestIndexInBuf(0)]);
     set_msr(k);
 
     LCEnable();                       /* the movie decoder's checks and its way out of the locked cache */
