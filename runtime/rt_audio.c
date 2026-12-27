@@ -111,7 +111,7 @@ static void *speakers(void *arg)
         s = xsdk_audio_next_frame(500, &f);
         if (s < 0) {                   /* a piece lasts 5 ms: nobody takes them any more, as Xenia after some minutes */
             (void)xsdk_audio_close();
-            if (s != STATUS_IO_TIMEOUT || xsdk_audio_open(0) < 0) (void)xsdk_thread_sleep(500);
+            if (xsdk_audio_open(0) < 0) (void)xsdk_thread_sleep(500); /* and tries again */
             uint32_t n = LOAD(in);     /* what waited meanwhile is late */
             if (n - out > AHEAD) STORE(out, n - AHEAD);
             pos = 0;
