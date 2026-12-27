@@ -210,6 +210,18 @@ static int exists(const char *p) { struct stat s; return !stat(p, &s); }
 
 static void make_dir(const char *p) { if (!exists(p)) mkdir(p, 0777); }
 
+const char *rt_extras(void)
+{
+#ifdef MHTRI360_XENON
+    static int made;
+    if (!by_copy) return NULL;               /* a real console */
+    if (!made++) make_dir("cache:/folhas");
+    return "cache:/folhas";
+#else
+    return getenv("MHTRI360_SHOTS");
+#endif
+}
+
 static int move_file(const char *from, const char *to)
 {
     if (!by_copy || is_dir(from)) return rename(from, to);

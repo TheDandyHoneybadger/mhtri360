@@ -214,6 +214,7 @@ static void interrupt(Ctx *c, int kind)
     *c = saved;
 }
 
+volatile uint32_t rt_idle_us, rt_renderer_wait_us;
 void rt_poll(Ctx *c)
 {
     rt_poll_count = RT_POLL_EVERY;
@@ -231,7 +232,12 @@ void rt_poll(Ctx *c)
     else any = 0;
     if (!any && !rt_r32(CURRENT_THREAD) && rt_r32(CURRENT_CONTEXT)) { /* idle: leave the CPU to the host */
         struct timespec t = {0, 200000};
+        uint64_t from = rt_time_base();
+        int behind = gx_busy();
         nanosleep(&t, NULL);
+        uint32_t us = (uint32_t)((rt_time_base() - from) * 4 / 243);
+        rt_idle_us += us;
+        if (behind) rt_renderer_wait_us += us;
         rt_poll_count = 0;
     }
 }
@@ -299,6 +305,7 @@ void hle_RSONotifyModuleLoaded(Ctx *c) { rt_module_loaded(c->r[3]); }
 /* ---- start-up ---- */
 static _Noreturn void quit(void)
 {
+    game_report();
 #ifndef MHTRI360_XENON
     fflush(NULL);
     _Exit(0); /* the renderer is still drawing: nothing may be taken down under it */

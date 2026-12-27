@@ -1,0 +1,9 @@
+#!/bin/sh
+# The console's assembler, without two instructions that Xenia skips in silence: GCC now and then copies a condition
+# field with mcrf, and shifts and masks with rldic. Others do the same. GCC's last argument is the file.
+for in; do :; done
+[ -f "$in" ] || exec "@REAL_AS@" "$@"
+sed -i -E \
+	-e 's/^([ \t]*)mcrf[ \t]+(cr|%cr)?([0-7]),[ \t]*(cr|%cr)?([0-7])[ \t]*$/\1cror 4*\3+0,4*\5+0,4*\5+0; cror 4*\3+1,4*\5+1,4*\5+1; cror 4*\3+2,4*\5+2,4*\5+2; cror 4*\3+3,4*\5+3,4*\5+3/' \
+	-e 's/^([ \t]*)rldic(\.?)[ \t]+([^,]+),([^,]+),([^,]+),([^, \t]+)[ \t]*$/\1rldicl \3,\4,\5,\6; rldicr\2 \3,\3,0,63-(\5)/' "$in"
+exec "@REAL_AS@" "$@"

@@ -139,12 +139,40 @@ static void xf(u16 r, u32 v) { FIFO8 = 0x10; FIFO16 = 0; FIFO16 = r; FIFO32 = v;
 static void xff(u16 r, float v) { union { float f; u32 u; } x; x.f = v; xf(r, x.u); }
 STUB void GXPeekARGB(u16 x, u16 y, u32 *color) { *color = *(volatile u32 *)(0xC8000000 | (u32)y << 12 | (u32)x << 2); }
 STUB void GXPokeARGB(u16 x, u16 y, u32 color) { *(volatile u32 *)(0xC8000000 | (u32)y << 12 | (u32)x << 2) = color; }
-static u32 greys;
-typedef struct { u32 pad[4]; s32 times; u32 pad2; u32 shift; short w, h; u32 pad3[2], dark, bright; float dark_by, bright_by; u32 pad4; } Glare;
+static u32 greys, tail, made;
+STUB void GXSetTexCopySrc(u32 x, u32 y, u32 w, u32 h) { tail = tail * 31 + x + y + w + h; }
+STUB void GXSetTexCopyDst(u32 w, u32 h, u32 f, u32 half) { tail = tail * 31 + w + h + f + half; }
+STUB void GXCopyTex(void *to, u32 clear) { tail = tail * 31 + (u32)to + clear; }
+STUB void GXInvalidateTexAll(void) { tail++; }
+STUB void GXDrawDone(void) { greys += 1000000; }
+STUB u8 SCGetAspectRatio(void) { return 0; }
+typedef struct { u32 pad[2], to, pad1; s32 times; short made_w, made_h; u32 shift; short w, h; u32 pad3[2], dark, bright; float dark_by, bright_by; u32 pad4; } Glare;
 STUB void glare_filter_capture(Glare *g) /* the game's loop over the pixels, which the host has the GPU do */
 {
+    register u32 kept __asm__("r30") = 77; /* what the caller has there must come back */
+    __asm__ volatile("" : "+r"(kept));
+    GXDrawDone();
+    __asm__ volatile("" : "+r"(kept));
     for (u16 y = 0; y < g->h * 2; y++)
-        for (u16 x = 0; x < g->w * 2; x++) { u32 v = 0; GXPeekARGB(x, y, &v); greys += v == 0xFF646464; GXPokeARGB(x, y, v); }
+        for (u16 x = 0; x < g->w * 2; x++) { u32 v = 0; GXPeekARGB(x, y, &v); greys++; GXPokeARGB(x, y, v); }
+}
+typedef struct { u32 pad[2]; short w, h; u32 pad2; u8 pad3[2], slot, pad4; short uv[4]; u32 color; } Sprite;
+static u8 sheet[256 * 256] __attribute__((aligned(32)));
+STUB void draw_sprite__FRC10_SPR_DATA_PC10_mh_ivec2_(const Sprite *s, const int *at) /* a part of a grey sheet */
+{
+    for (u32 i = 0; i < sizeof sheet; i++) sheet[i] = 0x40;
+    for (u32 i = 0; i < 12; i++) xff((u16)(0xF0 + i), i % 5 == 0);
+    xf(0x1018, 0x3CF3CF00u); xf(0x103F, 1); xf(0x1040, 5 << 7);
+    bp(1 | 1 << 4); bp(0x28000040); bp(0xC008FFF8); bp(0xC108FFC0);
+    bp(0x80000000); bp(0x84000000); bp(0x88000000 | 1 << 20 | 255 << 10 | 255); bp(0x94000000 | ((u32)sheet & 0x3FFFFFFF) >> 5); bp(0x300000FF); bp(0x310000FF);
+    cp(0x50, 1 << 9); cp(0x60, 1); cp(0x70, 3 << 1 | 1 << 21 | 8 << 25 | 1 << 30);
+    FIFO8 = 0x80; FIFO16 = 4;
+    for (int i = 0; i < 4; i++) {
+        int r = i == 1 || i == 2, b = i > 1;
+        FIFO16 = (u16)(at[0] + (r ? s->w : 0)); FIFO16 = (u16)(at[1] + (b ? s->h : 0));
+        FIFO8 = (u8)s->uv[r ? 2 : 0]; FIFO8 = (u8)s->uv[b ? 3 : 1];
+    }
+    xf(0x103F, 0); cp(0x60, 0);
 }
 static u8 options[36];
 STUB u8 get_option_cfg__FUc(u8 i) { return options[i]; }
@@ -163,8 +191,12 @@ static void picture(void) /* the left half red, the right half green, by indexed
     cp(0x50, 2 << 9 | 1 << 13); cp(0x60, 0); cp(0x70, 3 << 1 | 1 << 13 | 5 << 14); cp(0xA0, (u32)corners & 0x3FFFFFFF); cp(0xB0, 4);
     FIFO8 = 0x80; FIFO16 = 8;
     for (int i = 0; i < 8; i++) { FIFO8 = (u8)i; FIFO32 = i < 4 ? 0xFF0000FF : 0x00FF00FF; }
-    static Glare g = {.shift = 1, .w = 40, .h = 30, .dark = 100, .bright = 180, .dark_by = .5f, .bright_by = .25f};
+    static Glare g = {.to = 5, .shift = 1, .w = 40, .h = 30, .dark = 100, .bright = 180, .dark_by = .5f, .bright_by = .25f};
     glare_filter_capture(&g);
+    made = (u32)g.made_w * 1000 + g.made_h;
+    static const Sprite sprites[2] = {{.w = 64, .h = 64, .slot = 8, .uv = {189, 52, 215, 78}}, {.w = 64, .h = 64, .slot = 8, .uv = {10, 20, 30, 40}}};
+    static const int places[2][2] = {{400, 200}, {500, 200}};
+    for (int i = 0; i < 2; i++) draw_sprite__FRC10_SPR_DATA_PC10_mh_ivec2_(&sprites[i], places[i]); /* the first is a button */
     bp(0x52000000 | 1 << 14 | 1 << 11);
 }
 static volatile u32 connected, samples;
@@ -267,8 +299,12 @@ void guest_main(void)
     picture();
     bp(0x48001234); bp(0x47001234); bp(0x45000002);
     while (!finished || !token) wait_for(6);
+    u32 copied = tail;
     say(token == 0x1234 ? "picture\n" : "wrong token\n");
+    say_num("copied ", copied);
+    say_num("size ", made);
     say_num("greys ", greys);
+    say_num("wide ", SCGetAspectRatio());
     say_num("buttons ", get_option_cfg__FUc(7) * 10u + option_cfg_eq_ck(0, 7, 0)); /* the Classic's shown, and it rumbles */
     options[7] = 1;
     say_num("buttons ", get_option_cfg__FUc(7) * 10u + option_cfg_eq_ck(0, 7, 0) + get_option_cfg__FUc(6));

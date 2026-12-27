@@ -208,14 +208,19 @@ volatile uint32_t *gpu_room(uint32_t words)
     return p;
 }
 
-static float shadow[2][256][4];                         /* the constants the GPU has */
+static uint32_t shadow[2][256][4];                         /* the constants the GPU has */
 static uint8_t shadow_set[2][256];
-static void constants(int pixel, uint32_t first, const float (*v)[4], uint32_t count)
+static inline __attribute__((optimize("no-strict-aliasing"))) int same(const uint32_t *a, const float *f)
+{
+    const uint32_t *b = (const uint32_t *)(const void *)f; /* as they are: whole registers, without a call for each */
+    return !((a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) | (a[3] ^ b[3]));
+}
+static __attribute__((optimize("no-strict-aliasing"))) void constants(int pixel, uint32_t first, const float (*v)[4], uint32_t count)
 {
     for (uint32_t i = 0; i < count;) { /* the runs that changed */
-        while (i < count && shadow_set[pixel][first + i] && !memcmp(shadow[pixel][first + i], v[i], 16)) i++;
+        while (i < count && shadow_set[pixel][first + i] && same(shadow[pixel][first + i], v[i])) i++;
         uint32_t from = i;
-        while (i < count && !(shadow_set[pixel][first + i] && !memcmp(shadow[pixel][first + i], v[i], 16))) {
+        while (i < count && !(shadow_set[pixel][first + i] && same(shadow[pixel][first + i], v[i]))) {
             memcpy(shadow[pixel][first + i], v[i], 16);
             shadow_set[pixel][first + i++] = 1;
         }

@@ -77,8 +77,13 @@ python3 tests/run_tests.py
 - Som: a biblioteca AX do jogo manda ao DSP uma lista de comandos a cada 3 ms. `runtime/ax_mix.c` a executa em outro
   núcleo, e `rt_audio.c` leva o resultado às caixas de som. O jogo só recebe o aviso do DSP quando a lista termina.
 - O controle entra no lugar da biblioteca do Wii Remote (`runtime/rt_pad.c`).
-- `runtime/game.c` ajuda funções do próprio jogo: o brilho sobre a cena, que lia pixels da tela um a um, é feito na
-  GPU, e os botões mostrados são os do Classic Controller.
+- `runtime/game.c` ajuda funções do próprio jogo: o brilho sobre a cena, que lia pixels da tela um a um, é feito na GPU;
+  o jogo é avisado de que a tela é 16:9 e usa a câmera e o layout que já tem para ela; e os botões mostrados são os do
+  Classic Controller. Os que estão na tabela `drawings` saem com o desenho do Xbox 360 (`runtime/gx_icon.c`); por
+  enquanto, só o A.
+- Para achar os outros botões, o teste no PC (em `capturas`) e o Xenia (em `cache\folhas`) guardam as folhas de sprites
+  que o jogo usa, `folha_*`, e a lista das partes desenhadas, `folhas.txt`. O console não grava nada disso.
+- A linha `[time]` do log diz quanto o jogo e o renderizador levam por quadro.
 - Vídeos: `runtime/thp.c` decodifica os quadros THP com vetores, no lugar do decodificador do SDK.
 - Acesso a endereço inválido vai para o log (`[wrong]`, com as chamadas até ali) e o jogo segue.
 - Instrução sem tradução para com uma mensagem. O primeiro uso de cada registrador de hardware vai para o log.

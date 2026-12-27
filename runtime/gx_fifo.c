@@ -38,6 +38,8 @@ void gx_write(uint64_t v, int size)
 
 static volatile int finishes, tokens;
 static volatile uint32_t token_value;
+static volatile int working;
+int gx_busy(void) { return working || LOAD(shown) != LOAD(freed); }
 int gx_finished(void) { return __atomic_exchange_n(&finishes, 0, __ATOMIC_ACQ_REL); }
 int gx_token(uint16_t *token)
 {
@@ -53,13 +55,14 @@ static int32_t tev_reg[4][4], tev_konst[4][4];
 static uint8_t tmem[1 << 19];                /* palettes only */
 static struct { uint32_t frames, draws, batches, vertices, copies, programs, failed, refused_textures; } count, before;
 static uint64_t frame_start;
+static uint64_t rested, presenting;          /* us without work, and in showing pictures */
 
 static float xff(uint32_t i) { return rt_f32(xf[i]); }
 static uint32_t be(const uint8_t *p, int n) { uint32_t v = 0; while (n--) v = v << 8 | *p++; return v; }
 static int32_t s11(uint32_t v) { return (int32_t)(v << 21) >> 21; }
 
 /* What a draw needs is worked out again only when a register it comes from has changed */
-enum { D_PIXEL = 1, D_VERTEX = 2, D_TEXTURE = 4, D_CONST_VS = 8, D_CONST_PS = 16, D_STATE = 32, D_ROWS = 64, D_FORMAT = 128, D_ALL = 255 };
+enum { D_PIXEL = 1, D_VERTEX = 2, D_TEXTURE = 4, D_CONST_VS = 8, D_CONST_PS = 16, D_STATE = 32, D_ROWS = 64, D_FORMAT = 128, D_LIGHTS = 256, D_ALL = 511 };
 static uint32_t dirty = D_ALL;
 static void flush(void);
 static void changed(uint32_t what) { flush(); dirty |= what; }
@@ -77,6 +80,7 @@ static uint32_t matrix_mask, frame_draws;
 static uint32_t component(uint32_t f) { return f < 2 ? 1 : f < 4 ? 2 : 4; }
 static uint32_t color_bytes(uint32_t f) { static const uint8_t n[8] = {2, 3, 4, 2, 3, 4, 4, 4}; return n[f]; }
 
+static void plan(void);
 static void vertex_format(int vat)
 {
     uint32_t lo = cp[0x50], hi = cp[0x60], a = cp[0x70 + vat], b = cp[0x80 + vat], c = cp[0x90 + vat], n = 0;
@@ -108,32 +112,10 @@ static void vertex_format(int vat)
     uint32_t count_;
     fmt.stride = gx_vertex_layout(fmt.attributes, attrs, &count_);
     fmt_vat = vat;
-}
-
-/* Where an attribute's data is, moving on in the stream; NULL if an index leads out of memory */
-static const uint8_t *element(const uint8_t **p, const Attr *a, int array, uint32_t bytes)
-{
-    const uint8_t *at = *p;
-    if (a->mode == 1) { *p += bytes; return at; }
-    uint32_t i = a->mode == 2 ? at[0] : be(at, 2);
-    *p += a->mode - 1;
-    uint32_t addr = 0x80000000u | (cp[0xA0 + array] + i * (cp[0xB0 + array] & 0xFF));
-    return rt_range(addr, bytes) ? rt_ptr(addr) : NULL;
+    plan();
 }
 
 static float scales[32];
-static inline uint32_t number(const uint8_t *p, uint32_t f, float scale) /* the bits of a float */
-{
-    union { float f; uint32_t u; } v;
-    switch (f) {
-    case 0: v.f = (float)p[0] * scale; break;
-    case 1: v.f = (float)(int8_t)p[0] * scale; break;
-    case 2: v.f = (float)(uint16_t)(p[0] << 8 | p[1]) * scale; break;
-    case 3: v.f = (float)(int16_t)(p[0] << 8 | p[1]) * scale; break;
-    default: return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
-    }
-    return v.u;
-}
 
 static uint32_t color_word(const uint8_t *p, uint32_t f) /* red in the low byte */
 {
@@ -151,46 +133,141 @@ static uint32_t color_word(const uint8_t *p, uint32_t f) /* red in the low byte 
 /* ---- batches: draws with nothing changed between them go to the GPU as one ---- */
 enum { MAX_VERTICES = 60000, MAX_INDICES = 65535, MAX_WORDS = 800000 }; /* 21845 of the biggest vertices fit */
 static struct { uint32_t vertices, indices, words; int primitive; volatile uint32_t *out; } batch;
-static uint32_t *vertex_data;                /* a batch's vertices before they go to the GPU's memory */
+static uint32_t *vertex_data;                /* a batch's vertices before they go to the GPU's memory, and 4 words more */
 static uint16_t *index_data;
+
+/* Each attribute but the matrices' numbers is a step. Numbers are turned into floats four at a time: their bytes are
+ * put in the lanes, at the top to be shifted down, and what isn't there is made 0. A scenery is made of
+ * tens of thousands of vertices a picture, and on the console a number that goes from integer to float by itself waits
+ * for the memory in between. */
+typedef uint8_t VecB __attribute__((vector_size(16)));
+typedef int32_t VecI __attribute__((vector_size(16)));
+typedef uint32_t VecU __attribute__((vector_size(16)));
+typedef float VecF __attribute__((vector_size(16)));
+enum { FLOATS, SIGNED, UNSIGNED, COLORS };
+typedef struct {
+    VecB lanes;
+    VecI shift, there;                       /* there: all ones in the lanes that the attribute has */
+    VecF scale;
+    uint8_t kind, mode, words, format;       /* mode: bytes of the index, 0 in the stream; words: written */
+    uint32_t in_stream, bytes, step;         /* step: from one of the array's elements to the next */
+    const uint8_t *base;
+    uint32_t last;                           /* the array's last index inside the memory */
+} Step;
+static Step steps[12];
+static int step_count, array_of[12];
+
+static VecB gather(const uint8_t *p, const VecB *lanes) /* the bytes from p that lanes numbers */
+{
+#ifdef __ALTIVEC__
+    __vector unsigned char start = __builtin_vec_splat(__builtin_vec_lvsl(0, p), 0); /* one permutation for the alignment too */
+    return (VecB)__builtin_vec_perm(__builtin_vec_ld(0, p), __builtin_vec_ld(15, p), (__vector unsigned char)*lanes + start);
+#else
+    VecB v;
+    memcpy(&v, p, 16);
+    return __builtin_shuffle(v, *lanes);
+#endif
+}
+static void store_words(uint32_t *o, VecF v, uint32_t n) /* 2 or 3 of them; what is after may be written over */
+{
+#ifdef __ALTIVEC__
+    __vector signed int r = (__vector signed int)v; /* stvewx stores the word that the address picks: all of them are it */
+    __builtin_vec_ste(__builtin_vec_splat(r, 0), 0, (int *)o);
+    __builtin_vec_ste(__builtin_vec_splat(r, 1), 4, (int *)o);
+    if (n > 2) __builtin_vec_ste(__builtin_vec_splat(r, 2), 8, (int *)o);
+#else
+    (void)n;
+    memcpy(o, &v, 16);
+#endif
+}
+
+static VecF number4(const Step *t, VecI v)
+{
+#ifdef __ALTIVEC__
+    VecI by = t->shift;
+#else
+    int by = t->shift[0]; /* there is one count for all in SSE2 */
+#endif
+    if (t->kind == FLOATS) return (VecF)v;
+    return __builtin_convertvector(t->kind == SIGNED ? v >> by : (VecI)((VecU)v >> by), VecF) * t->scale;
+}
+
+static void add_step(const Attr *a, int array, uint32_t count, int normal, int color)
+{
+    if (!a->mode) return;
+    uint32_t c = color ? 1 : component(a->format), shift = 0;
+    Step *t = &steps[step_count];
+    memset(t, 0, sizeof *t);
+    array_of[step_count++] = array;
+    t->kind = color ? COLORS : a->format >= 4 ? FLOATS : a->format & 1 ? SIGNED : UNSIGNED;
+    t->mode = a->mode - 1;
+    t->format = a->format;
+    t->bytes = color ? color_bytes(a->format) : count * c;
+    t->words = color ? 1 : normal || array == 0 ? 3 : 2;
+    t->in_stream = a->mode == 1 ? t->bytes * 1u : (uint32_t)(a->mode - 1);
+    if (normal && fmt.normals3 && a->mode > 1) t->in_stream *= 3; /* one index each for the normal and its two companions */
+    if (color) return;
+    if (a->format < 4) shift = 32 - 8 * c;
+    for (uint32_t i = 0; i < count && i < 3; i++) {
+        t->there[i] = -1;
+        for (uint32_t k = 0; k < c; k++) {                        /* k: from the most significant */
+            uint32_t at = 3 - k;                                  /* the byte's place in the lane, from the least */
+            if (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__) at = 3 - at;
+            t->lanes[4 * i + at] = (uint8_t)(i * c + k);
+        }
+    }
+    float s = a->format >= 4 ? 1 : normal ? (a->format == 1 ? 1.f / 64 : a->format == 3 ? 1.f / 16384 : 1) : scales[a->shift];
+    t->shift = (VecI){(int)shift, (int)shift, (int)shift, (int)shift};
+    t->scale = (VecF){s, s, s, s};
+}
+
+static void plan(void) /* the steps of the current format */
+{
+    step_count = 0;
+    add_step(&fmt.position, 0, fmt.position.count, 0, 0);
+    add_step(&fmt.normal, 1, fmt.normal.count, 1, 0);
+    for (int i = 0; i < 2; i++) add_step(&fmt.color[i], 2 + i, 0, 0, 1);
+    for (int i = 0; i < 8; i++) add_step(&fmt.coord[i], 4 + i, fmt.coord[i].count, 0, 0);
+}
+
+static void arrays(void) /* where the steps' arrays are now */
+{
+    static const uint8_t none[48];
+    for (int i = 0; i < step_count; i++) {
+        Step *t = &steps[i];
+        if (!t->mode) continue;
+        uint32_t addr = 0x80000000u | cp[0xA0 + array_of[i]], top = addr & 0x10000000u ? 0x04000000u : 0x01800000u, off = addr & 0x0FFFFFFFu;
+        t->step = cp[0xB0 + array_of[i]] & 0xFF;
+        if (!rt_range(addr, t->bytes)) { t->base = none; t->step = 0; t->last = ~0u; continue; }
+        t->base = rt_ptr(addr);
+        t->last = t->step ? (top - t->bytes - off) / t->step : ~0u;
+    }
+}
 
 static void vertices(const uint8_t *p, uint32_t n)
 {
-    static const uint8_t none[36];
+    static const uint8_t none[48];
     uint32_t *o = vertex_data + batch.words;
-    float ps = scales[fmt.position.format < 4 ? fmt.position.shift : 0], ns = fmt.normal.format == 1 ? 1.f / 64 : fmt.normal.format == 3 ? 1.f / 16384 : 1;
-    uint32_t pc = component(fmt.position.format), nc = component(fmt.normal.format);
+    const Step *end = steps + step_count;
+    arrays();
     while (n--) {
-        uint8_t m[12] = {0};
-        if (matrix_mask) {
-            m[0] = cp[0x30] & 63;
-            for (int i = 0; i < 9; i++) if (matrix_mask >> i & 1) m[i] = *p++ & 63;
+        uint32_t m[3] = {cp[0x30] & 63, 0, 0};
+        if (matrix_mask) for (int i = 0; i < 9; i++) if (matrix_mask >> i & 1) {
+            uint32_t v = *p++ & 63u;
+            if (i) m[i / 4] |= v << 8 * (i & 3); else m[0] = v;
         }
-        const uint8_t *e = element(&p, &fmt.position, 0, fmt.position.count * pc);
-        if (!e) e = none;
-        *o++ = number(e, fmt.position.format, ps);
-        *o++ = number(e + pc, fmt.position.format, ps);
-        *o++ = fmt.position.count == 3 ? number(e + 2 * pc, fmt.position.format, ps) : 0;
-        if (fmt.normal.mode) {
-            e = element(&p, &fmt.normal, 1, fmt.normal.count * nc);
-            if (fmt.normal.mode > 1 && fmt.normals3) p += 2 * (fmt.normal.mode - 1);
-            if (!e) e = none;
-            for (uint32_t i = 0; i < 3; i++) *o++ = number(e + i * nc, fmt.normal.format, ns);
+        for (const Step *t = steps; t < end; t++) {
+            const uint8_t *e = p;
+            if (t->mode) {
+                uint32_t i = t->mode == 1 ? p[0] : (uint32_t)p[0] << 8 | p[1];
+                e = i <= t->last ? t->base + i * t->step : none;
+            }
+            p += t->in_stream;
+            if (t->kind == COLORS) { *o++ = color_word(e, t->format); continue; }
+            store_words(o, number4(t, (VecI)gather(e, &t->lanes) & t->there), t->words);
+            o += t->words;
         }
-        for (int i = 0; i < 2; i++) if (fmt.color[i].mode) {
-            e = element(&p, &fmt.color[i], 2 + i, color_bytes(fmt.color[i].format));
-            *o++ = color_word(e ? e : none, fmt.color[i].format);
-        }
-        for (int i = 0; i < 8; i++) if (fmt.coord[i].mode) {
-            uint32_t c = component(fmt.coord[i].format);
-            float s = scales[fmt.coord[i].format < 4 ? fmt.coord[i].shift : 0];
-            e = element(&p, &fmt.coord[i], 4 + i, fmt.coord[i].count * c);
-            if (!e) e = none;
-            *o++ = number(e, fmt.coord[i].format, s);
-            *o++ = fmt.coord[i].count == 2 ? number(e + c, fmt.coord[i].format, s) : 0;
-        }
-        for (int i = 0; i < 3; i++)
-            if (fmt.attributes & (uint32_t)HAS_INDEX0 << i) *o++ = (uint32_t)m[4 * i + 3] << 24 | m[4 * i + 2] << 16 | m[4 * i + 1] << 8 | m[4 * i];
+        for (int i = 0; i < 3; i++) if (fmt.attributes & (uint32_t)HAS_INDEX0 << i) *o++ = m[i];
     }
     batch.words = (uint32_t)(o - vertex_data);
 }
@@ -354,6 +431,8 @@ static GpuProgram *program(void)
 static GxTextureUse uses[8];
 static uint32_t map_reg(int map, uint32_t r) { return bp[(map < 4 ? 0x80 : 0xA0) + r + (map & 3)]; }
 
+static int sheet; /* 1 + the slot whose texture is to be kept as a picture */
+
 static void textures(void)
 {
     d.tex_mask = 0;
@@ -367,7 +446,13 @@ static void textures(void)
                 while (t.levels <= top && side >> t.levels) t.levels++;
             }
             if (t.format >= 8 && t.format <= 10) { t.palette = tmem + ((tlut & 0x3FF) << 9); t.palette_format = tlut >> 10 & 3; }
-            if (gx_texture(&t, &uses[i])) {
+            if (!i && sheet) { gx_texture_sheet(&t, (uint32_t)sheet - 1); sheet = 0; }
+            GpuTexture *icon = i ? NULL : gx_icon((int)(bp[0x74] & 255));
+            if (icon) { /* in place of a part of the texture: the coordinates go from 0 to 1 over it */
+                float u0 = (float)(bp[0x75] & 0xFFF), v0 = (float)(bp[0x75] >> 12 & 0xFFF), w = (float)(bp[0x76] & 0xFFF) - u0, h = (float)(bp[0x76] >> 12 & 0xFFF) - v0;
+                uses[i] = (GxTextureUse){icon, COPY_RGBA, {(float)t.width / w, (float)t.height / h}, {-u0 / w, -v0 / h}};
+            }
+            if (icon || gx_texture(&t, &uses[i])) {
                 kind = uses[i].kind;
                 d.tex_mask |= 1u << i;
                 d.tex[i].texture = uses[i].texture;
@@ -408,15 +493,15 @@ static void vertex_constants(void)
         row(c[VC_POSITION + i], 4 * (pm + i), 4);
         row(c[VC_NORMAL + i], 0x400 + 3 * ((pm & 31) + i), 3);
     }
-    for (uint32_t t = 0; t < 8; t++) {
+    for (uint32_t t = 0; t < 8; t++) if (vk.outputs & (uint32_t)OUT_COORD0 << t) {
         uint32_t m = t < 4 ? cp[0x30] >> (6 + 6 * t) & 63 : cp[0x40] >> 6 * (t - 4) & 63, post = xf[0x1050 + t] & 63;
         for (uint32_t i = 0; i < 3; i++) {
             row(c[VC_TEXTURE + 3 * t + i], 4 * ((m + i) & 63), 4);
-            row(c[VC_POST + 3 * t + i], 0x500 + 4 * ((post + i) & 63), 4);
+            if (vk.dual) row(c[VC_POST + 3 * t + i], 0x500 + 4 * ((post + i) & 63), 4);
         }
     }
     for (uint32_t i = 0; i < 2; i++) { rgba(c[VC_AMBIENT + i], xf[0x100A + i]); rgba(c[VC_MATERIAL + i], xf[0x100C + i]); }
-    for (uint32_t i = 0; i < 8; i++) {
+    if (dirty & D_LIGHTS) for (uint32_t i = 0; i < 8; i++) {
         rgba(c[VC_LIGHTS + 5 * i], xf[0x603 + 16 * i]);
         for (uint32_t j = 0; j < 4; j++) row(c[VC_LIGHTS + 5 * i + 1 + j], 0x604 + 16 * i + 3 * j, 3);
     }
@@ -517,7 +602,9 @@ static void flush(void)
     if (dirty & D_PIXEL) { pixel_key(); dirty |= D_TEXTURE | D_CONST_PS | D_VERTEX; }
     if (dirty & D_TEXTURE) { textures(); dirty |= D_CONST_PS | D_VERTEX; }
     if (dirty & (D_VERTEX | D_FORMAT)) {
+        uint32_t outputs = vk.outputs, dual = vk.dual;
         vertex_key(gx_pixel_reads(&pk));
+        if (vk.outputs != outputs || vk.dual != dual) dirty |= D_CONST_VS;
         d.program = program();
     }
     if (dirty & D_CONST_VS) vertex_constants();
@@ -674,7 +761,9 @@ static void copy(uint32_t trigger)
     if (trigger >> 14 & 1) { /* the picture */
         float nx = (float)GPU_WIDTH / (float)w, ny = (float)GPU_HEIGHT / (float)h;
         uint32_t argb = (bp[0x4F] >> 8 & 255) << 24 | (bp[0x4F] & 255) << 16 | (bp[0x50] >> 8 & 255) << 8 | (bp[0x50] & 255);
+        uint64_t from = now_us();
         gpu_present(argb, (float)(bp[0x51] & 0xFFFFFF) / 16777215, clear && bp[0x41] >> 3 & 1, clear && bp[0x40] >> 4 & 1);
+        presenting += now_us() - from;
         if (clear) clear_rectangle(0, GPU_HEIGHT, GPU_WIDTH, GPU_ROWS - GPU_HEIGHT); /* what isn't in the picture */
         if (w >= 320 && h >= 200 && (float)528 * ny <= GPU_ROWS + 8) { scale_x = nx; scale_y = ny; } /* the next one fills the screen */
         gx_texture_frame();
@@ -739,11 +828,13 @@ static void write_bp(uint32_t v)
     case 0x52: copy(n); return;
     case 0x64: bp[r] = n; return;
     case 0x73: flush(); bp[r] = n; glare(); return;
+    case 0x74: if (n != old) changed(D_TEXTURE); bp[r] = n; return; /* the next draws show a button of gx_icon.c */
+    case 0x77: changed(D_TEXTURE); sheet = (int)(n & 255) + 1; return;
     case 0x66: changed(D_TEXTURE); gx_texture_changed(); return;
     case 0x65: {
         uint32_t addr = 0x80000000u | (bp[0x64] & 0xFFFFFF) << 5, to = (n & 0x3FF) << 9, size = (n >> 10 & 0x7FF) << 5;
         if (size > sizeof tmem - to) size = sizeof tmem - to;
-        if (rt_range(addr, size) && memcmp(tmem + to, rt_ptr(addr), size)) { changed(D_TEXTURE); memcpy(tmem + to, rt_ptr(addr), size); }
+        if (rt_range(addr, size) && memcmp(tmem + to, rt_ptr(addr), size)) { changed(D_TEXTURE); memcpy(tmem + to, rt_ptr(addr), size); gx_palettes_changed(); }
         return;
     }
     }
@@ -778,7 +869,7 @@ static void write_xf(uint32_t addr, uint32_t v)
 {
     if (addr >= 0x1100 || xf[addr] == v) return;
     uint32_t what = 0;
-    if (addr < 0x700) what = D_CONST_VS | (addr < 0x460 ? D_ROWS : 0);
+    if (addr < 0x700) what = D_CONST_VS | (addr < 0x460 ? D_ROWS : addr >= 0x600 ? D_LIGHTS : 0);
     else if (addr == 0x1009 || (addr >= 0x100E && addr <= 0x1011)) what = D_VERTEX;
     else if (addr == 0x1012 || (addr >= 0x1040 && addr < 0x1048)) what = D_PIXEL | D_VERTEX;
     else if (addr >= 0x1050 && addr < 0x1058) what = D_VERTEX | D_CONST_VS;
@@ -849,13 +940,21 @@ static void *renderer(void *arg)
 #ifdef MHTRI360_XENON
     (void)xsdk_thread_move(2);               /* the game's code runs on the first core */
 #endif
-    vertex_data = malloc(MAX_WORDS * 4);
+    vertex_data = malloc(MAX_WORDS * 4 + 16);
     index_data = malloc((MAX_INDICES + 3) * 2);
     int ok = data && vertex_data && index_data && gpu_init();
     if (!ok) rt_log("[gx] no renderer: the game runs without a picture\n");
     for (;;) {
         uint32_t n = LOAD(shown) - rd;
-        if (!n) { struct timespec t = {0, 100000}; nanosleep(&t, NULL); continue; }
+        if (!n) {
+            struct timespec t = {0, 100000};
+            uint64_t from = now_us();
+            working = 0;
+            nanosleep(&t, NULL);
+            rested += now_us() - from;
+            continue;
+        }
+        working = 1;
         if (!ok) { /* only the marks, so that nobody waits for ever */
             static uint32_t w;
             static uint8_t kind;
@@ -894,8 +993,20 @@ void gx_report(void)
     rt_log("[gx] %.1f pictures/s; each: %u draws in %u batches, %u vertices, %u copies; %u shaders, %u failed\n",
            then ? n * 1e6 / (double)(t - then) : 0, (count.draws - before.draws) / per, (count.batches - before.batches) / per,
            (count.vertices - before.vertices) / per, (count.copies - before.copies) / per, count.programs, count.failed);
+    static uint64_t rested_then, presenting_then;
+    static uint32_t idle_then, wait_then;
+    uint32_t idle = rt_idle_us, waits = rt_renderer_wait_us;
+    if (then && n) /* what each side takes: the picture needs both, and 30 a second leave 33.3 ms */
+        rt_log("[time] a picture: the game %u us, and %u more waiting for the renderer; the renderer %u us, %u of them to show it\n",
+               (uint32_t)((t - then) / n) - (idle - idle_then) / n, (waits - wait_then) / n, (uint32_t)((t - then - (rested - rested_then)) / n),
+               (uint32_t)((presenting - presenting_then) / n));
+    rested_then = rested;
+    presenting_then = presenting;
+    idle_then = idle;
+    wait_then = waits;
     before = count;
     then = t;
+    game_report();
 }
 
 void gx_start(void)

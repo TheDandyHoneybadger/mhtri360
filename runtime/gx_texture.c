@@ -1,6 +1,7 @@
 /* The Wii's textures for the GPU: decoded once, kept until the game's bytes change, and those that the game copied
  * from its frame buffer, which stay on the GPU. */
 #include "gx.h"
+#include <stdio.h>
 #include <stdlib.h>
 
 static const struct { uint8_t bits, w, h; } formats[16] = { /* bits a texel, and a tile's size */
@@ -80,7 +81,7 @@ enum { SLOTS = 4096, COPIES = 16, MAX_SIDE = 1024 };
 typedef struct Entry {
     struct Entry *next;
     GxTexture key;
-    uint32_t palette_hash, hash, checked, used, bytes;
+    uint32_t palette_hash, hash, checked, used, bytes, same, looked, next_look;
     GpuTexture *texture;
 } Entry;
 static Entry *table[SLOTS];
@@ -100,6 +101,21 @@ static uint32_t hash_of(const uint8_t *p, uint32_t bytes)
         h ^= h >> 15;
     }
     return h;
+}
+
+static uint32_t palette_epoch = 1;
+void gx_palettes_changed(void) { palette_epoch++; }
+static uint32_t palette_hash(const uint8_t *p, uint32_t bytes)
+{
+    static struct { const uint8_t *p; uint32_t bytes, epoch, hash; } known[64];
+    uint32_t i = (uint32_t)((uintptr_t)p >> 9 ^ bytes >> 9) & 63;
+    if (known[i].p != p || known[i].bytes != bytes || known[i].epoch != palette_epoch) {
+        known[i].hash = hash_of(p, bytes);
+        known[i].p = p;
+        known[i].bytes = bytes;
+        known[i].epoch = palette_epoch;
+    }
+    return known[i].hash;
 }
 
 static uint32_t total(const GxTexture *t)
@@ -136,7 +152,7 @@ int gx_texture(const GxTexture *t, GxTextureUse *use)
             *use = (GxTextureUse){copies[i].texture, copies[i].kind, {copies[i].rect[0], copies[i].rect[1]}, {copies[i].rect[2], copies[i].rect[3]}};
             return 1;
         }
-    if (t->palette) pal = hash_of(t->palette, t->format == 8 ? 32 : t->format == 9 ? 512 : 32768) ^ t->palette_format;
+    if (t->palette) pal = palette_hash(t->palette, t->format == 8 ? 32 : t->format == 9 ? 512 : 32768) ^ t->palette_format;
     uint32_t slot = (t->addr >> 5 ^ t->addr >> 17 ^ t->width * 7 ^ pal) & (SLOTS - 1);
     Entry *e = table[slot];
     while (e && (e->key.addr != t->addr || e->key.width != t->width || e->key.height != t->height || e->key.format != t->format ||
@@ -149,9 +165,15 @@ int gx_texture(const GxTexture *t, GxTextureUse *use)
         table[slot] = e;
     }
     e->used = frame;
-    if (e->checked != epoch) {
+    /* Most never change. One that has been the same for some pictures is looked at once a picture, however often the
+     * game says that its textures may have changed, and after a second only every fourth */
+    if (e->checked != epoch && (!e->texture || (int32_t)(frame - e->next_look) >= 0)) {
         uint32_t h = hash_of(from, bytes);
+        if (h != e->hash) e->same = 0;
+        else if (e->looked != frame) e->same++;
+        e->looked = frame;
         e->checked = epoch;
+        e->next_look = e->same < 8 ? frame : frame + (e->same < 60 ? 1 : 4);
         if (h != e->hash || !e->texture) {
             if (e->texture) { gpu_texture_free(e->texture); held -= e->bytes; }
             e->hash = h;
@@ -172,6 +194,43 @@ int gx_texture(const GxTexture *t, GxTextureUse *use)
     }
     use->texture = e->texture;
     return use->texture != NULL;
+}
+
+void gx_texture_sheet(const GxTexture *t, uint32_t slot) /* as a .bmp, over grey */
+{
+    uint32_t w = t->width, h = t->height, row = (w * 3 + 3) & ~3u;
+    char path[512];
+    if (!rt_extras() || !total(t) || w > MAX_SIDE || h > MAX_SIDE || !rt_range(0x80000000u | t->addr, total(t))) return;
+    int kind = gx_texture_decode(t->format, w, h, rt_ptr(0x80000000u | t->addr), t->palette, t->palette_format, scratch);
+    snprintf(path, sizeof path, "%s/folha_%03u.bmp", rt_extras(), (unsigned)slot);
+    FILE *f = fopen(path, "wb");
+    uint8_t *line = malloc(row);
+    if (f && line) {
+        uint8_t head[54] = {'B', 'M', [10] = 54, [14] = 40, [18] = (uint8_t)w, (uint8_t)(w >> 8), [22] = (uint8_t)h, (uint8_t)(h >> 8), [26] = 1, [28] = 24};
+        fwrite(head, 1, sizeof head, f);
+        memset(line, 0, row);
+        for (uint32_t y = h; y--;) {
+            for (uint32_t x = 0; x < w; x++) {
+                uint8_t c[4];
+                if (kind == GPU_R8) { memset(c, scratch[y * w + x], 3); c[3] = 255; }
+                else if (kind == GPU_RGBA8) memcpy(c, scratch + 4 * (y * w + x), 4);
+                else {
+                    uint16_t e[4];
+                    memcpy(e, scratch + (y / 4 * ((w + 3) / 4) + x / 4) * 8, 8);
+                    uint32_t i = (uint32_t)e[2 + (y & 3) / 2] >> (8 * (y & 1) + 2 * (x & 3)) & 3;
+                    uint8_t a[4], z[4];
+                    texel16(a, e[0], 1);
+                    texel16(z, e[1], 1);
+                    for (int k = 0; k < 4; k++)
+                        c[k] = i == 0 ? a[k] : i == 1 ? z[k] : e[0] > e[1] ? (uint8_t)((i == 2 ? 2 * a[k] + z[k] : a[k] + 2 * z[k]) / 3) : i == 2 ? (uint8_t)((a[k] + z[k]) / 2) : 0;
+                }
+                for (int k = 0; k < 3; k++) line[3 * x + 2 - (uint32_t)k] = (uint8_t)((c[k] * c[3] + 128 * (255 - c[3])) / 255);
+            }
+            fwrite(line, 1, row, f);
+        }
+    }
+    free(line);
+    if (f) fclose(f);
 }
 
 GpuTexture *gx_texture_copy_target(uint32_t addr, uint32_t rows)

@@ -17,6 +17,7 @@ uint8_t *rt_cache_ptr(uint32_t addr, uint32_t size); /* in the locked cache, or 
 extern uint32_t rt_retraces;
 
 /* rt_os.c */
+extern volatile uint32_t rt_idle_us, rt_renderer_wait_us; /* with no thread to run, and of that, while the renderer was busy */
 void rt_call_back(uint32_t fn, uint32_t a, uint32_t b); /* runs fn(a, b) as an interrupt, at the next poll */
 int rt_boot(const char *dir, unsigned seconds); /* 0 seconds: until the game ends */
 
@@ -24,6 +25,7 @@ int rt_boot(const char *dir, unsigned seconds); /* 0 seconds: until the game end
 int rt_disc_open(const char *dir);                      /* the folder with sys/ and files/ */
 void rt_disc_read(uint64_t off, uint32_t addr, uint32_t size);
 void rt_nand_init(void);
+const char *rt_extras(void);                            /* a folder for what helps development, or NULL */
 void rt_disc_boot_info(void);                           /* what the console's loader leaves in low memory */
 
 /* rt_pad.c */

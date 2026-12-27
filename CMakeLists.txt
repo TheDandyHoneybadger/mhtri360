@@ -13,7 +13,7 @@ if(NOT GAME)
 	message(FATAL_ERROR "no generated code in ${GEN}: run recomp/recomp.py first")
 endif()
 add_executable(mhtri360 ${GAME} runtime/main.c runtime/rt_core.c runtime/rt_hw.c runtime/rt_ios.c runtime/rt_os.c
-	runtime/rt_pad.c runtime/rt_audio.c runtime/ax_mix.c runtime/thp.c runtime/game.c runtime/gx_fifo.c runtime/gx_shader.c runtime/gx_texture.c)
+	runtime/rt_pad.c runtime/rt_audio.c runtime/ax_mix.c runtime/thp.c runtime/game.c runtime/gx_fifo.c runtime/gx_shader.c runtime/gx_texture.c runtime/gx_icon.c)
 target_include_directories(mhtri360 PRIVATE runtime "${GEN}")
 set_target_properties(mhtri360 PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
 # The guest's arithmetic is written out as it was: no fusing of what the game kept apart
@@ -23,10 +23,18 @@ if(XSDK)
 	get_filename_component(XSDK_SOURCE "${CMAKE_TOOLCHAIN_FILE}" DIRECTORY)
 	set(XSDK_SOURCE "${XSDK_SOURCE}/../src")
 	target_sources(mhtri360 PRIVATE runtime/gpu_xenos.c)
+	set_source_files_properties(runtime/gx_fifo.c PROPERTIES COMPILE_OPTIONS "-O3;-Wno-psabi")
 	target_compile_definitions(mhtri360 PRIVATE MHTRI360_XENON) # the toolchain has no macro of its own for the console
 	target_include_directories(mhtri360 PRIVATE "${CMAKE_CURRENT_LIST_DIR}/runtime" "${XSDK_SOURCE}") # gpu_private.h: the kernel's swap
+	# GCC looks for its assembler in -B's folder first
+	execute_process(COMMAND "${CMAKE_C_COMPILER}" -print-prog-name=as OUTPUT_VARIABLE REAL_AS OUTPUT_STRIP_TRAILING_WHITESPACE)
+	configure_file(tools/xenia_as.sh.in "${CMAKE_BINARY_DIR}/as/as" @ONLY NEWLINE_STYLE UNIX FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+	target_compile_options(mhtri360 PRIVATE "-B${CMAKE_BINARY_DIR}/as/")
 	xsdk_add_xex(mhtri360 NAME "mhtri360")
 else()
+	if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+		set_source_files_properties(runtime/gx_fifo.c PROPERTIES COMPILE_OPTIONS "-mssse3;-Wno-psabi") # vectors' bytes moved at once
+	endif()
 	find_package(Threads REQUIRED)
 	target_link_libraries(mhtri360 PRIVATE Threads::Threads m)
 	find_library(EGL_LIB EGL)

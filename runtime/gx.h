@@ -115,7 +115,16 @@ int gx_texture(const GxTexture *t, GxTextureUse *use);
 void gx_texture_copied(uint32_t addr, uint32_t bytes, GpuTexture *t, uint8_t kind, const float rect[4]); /* rect: scale, offset */
 GpuTexture *gx_texture_copy_target(uint32_t addr, uint32_t rows);
 void gx_texture_frame(void);
-void gx_texture_changed(void);           /* the game says that its textures' bytes may be new */
+void gx_texture_changed(void);
+void gx_palettes_changed(void);
+void gx_texture_sheet(const GxTexture *t, uint32_t slot); /* keeps a picture of it, for whoever looks for the buttons in it */
+
+/* gx_icon.c */
+enum { ICON_NONE, ICON_A, ICON_COUNT };
+GpuTexture *gx_icon(int icon);
+
+/* game.c */
+void game_report(void);           /* the game says that its textures' bytes may be new */
 uint32_t gx_texture_bytes(uint32_t format, uint32_t width, uint32_t height);
 int gx_texture_decode(uint32_t format, uint32_t width, uint32_t height, const uint8_t *from, const uint8_t *palette,
                       uint32_t palette_format, uint8_t *to); /* gives GPU_* */
@@ -124,6 +133,7 @@ int gx_texture_decode(uint32_t format, uint32_t width, uint32_t height, const ui
 void gx_start(void);
 void gx_write(uint64_t v, int size);     /* to the FIFO, from the game's thread */
 void gx_publish(void);                   /* lets the renderer see what was written so far */
+int gx_busy(void);                       /* the renderer has something to do */
 int gx_finished(void);                   /* takes the end-of-frame interrupt */
 int gx_token(uint16_t *token);           /* takes the token interrupt, and its value */
 void gx_report(void);

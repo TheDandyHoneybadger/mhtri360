@@ -9,10 +9,10 @@ def chunk(kind: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
 
-for bmp in Path(sys.argv[1]).glob("quadro_*.bmp"):
+for bmp in [*Path(sys.argv[1]).glob("quadro_*.bmp"), *Path(sys.argv[1]).glob("folha_*.bmp")]:
     d = bmp.read_bytes()
     w, h = struct.unpack_from("<II", d, 18)
-    if len(d) == 54 + w * h * 3:  # else the test ended while it was being written
+    if w % 4 == 0 and len(d) == 54 + w * h * 3:  # else the test ended while it was being written
         rows = []
         for y in range(h - 1, -1, -1):  # bottom up, blue first
             row = bytearray(d[54 + y * w * 3:54 + (y + 1) * w * 3])

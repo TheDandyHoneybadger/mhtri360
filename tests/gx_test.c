@@ -403,6 +403,28 @@ static void indirect(void)
     expect("an indirect offset that wraps", 575, 305, 32, 32, 32, 32, 2);
 }
 
+static void buttons(void)
+{
+    /* a sheet of 64x64 with a part from 8,16 to 40,48, drawn with a button in its place and then without */
+    setup();
+    memset(rt_ptr(0x80350000u), 0x40, 64 * 64);
+    texture_map(0, 0x350000, 64, 64, 1, 0);
+    BP(0x30, 63); BP(0x31, 63);
+    BP(0, 1 | 1 << 4); BP(0x28, 0x40); BP(0xC0, 0x08FFF8); BP(0xC1, 0x08FFC0);
+    quad(300, 200, 64, 64, -1, 0xFFFFFFFF);
+    BP(0x75, 8 | 16 << 12); BP(0x76, 40 | 48 << 12); BP(0x74, ICON_A);
+    quad(100, 200, 64, 64, -1, 0xFFFFFFFF);  /* all of the sheet: the button is where the part was */
+    BP(0x74, 0);
+    quad(200, 200, 64, 64, -1, 0xFFFFFFFF);
+    go();
+    uint8_t p[4];
+    pixel(115, 232, p);
+    check("the button is green", p[1] > 120 && p[1] > p[0] + 60 && p[1] > p[2] + 60);
+    expect("its letter is white", 124, 235, 255, 255, 255, 255, 2);
+    expect("a button only where it is asked for", 232, 232, 64, 64, 64, 64, 1);
+    expect("what came before it", 332, 232, 64, 64, 64, 64, 1);
+}
+
 static void many_shaders(void) /* the features that random colours don't reach, for the compilers */
 {
     for (int n = 0; n < 60; n++) {
@@ -448,6 +470,7 @@ int main(int argc, char **argv)
     glares();
     lights();
     indirect();
+    buttons();
     many_shaders();
     check("every shader was made", !count.failed);
     check("OpenGL has no errors", glGetError() == GL_NO_ERROR);

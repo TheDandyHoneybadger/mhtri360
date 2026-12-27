@@ -32,8 +32,9 @@ from emit import simple  # noqa: E402
 PPC = "powerpc-linux-gnu-"
 QEMU = ["qemu-ppc", "-cpu", "7447a"]
 GUEST = ["-fno-asynchronous-unwind-tables", "-mcpu=750", "-ffreestanding", "-fno-pic", "-fno-builtin", "-fno-jump-tables"]
-CORE = [ROOT / "runtime" / f"{n}.c" for n in ("rt_core", "rt_hw", "gx_fifo", "gx_shader", "gx_texture", "rt_audio", "ax_mix", "gpu_none")]
-WARN = ["-O2", "-Wall", "-Werror", "-Wno-unused-label", f"-I{ROOT / 'runtime'}"]
+CORE = [ROOT / "runtime" / f"{n}.c" for n in ("rt_core", "rt_hw", "gx_fifo", "gx_shader", "gx_texture", "gx_icon", "rt_audio", "ax_mix", "gpu_none")]
+ALONE = ROOT / "tests/alone.c"
+WARN = ["-O2", "-Wall", "-Werror", "-Wno-unused-label", "-Wno-psabi", f"-I{ROOT / 'runtime'}"]
 HOSTS = {"x86": (["gcc", "-ffp-contract=off"], []),
          "ppc": ([PPC + "gcc", "-static", "-ffp-contract=off", "-mcpu=750"], QEMU)}
 
@@ -149,7 +150,7 @@ int main(void) {{
     return 0;
 }}""")
     cc, emu = HOSTS["ppc"]
-    run(*cc, *WARN, "-o", d / "insn", d / "insn.c", d / "stubs.S", *CORE, "-lpthread", "-lm")
+    run(*cc, *WARN, "-o", d / "insn", d / "insn.c", d / "stubs.S", *CORE, ALONE, "-lpthread", "-lm")
     out = run(*emu, d / "insn").splitlines()
     bad, cases = map(int, out[-1].split())
     if bad:
@@ -260,7 +261,7 @@ int main(void) {{
     return bad != 0;
 }}""")
     for host, (cc, emu) in HOSTS.items():
-        run(*cc, *WARN, "-o", d / f"ps_{host}", d / "ps.c", *CORE, "-lpthread", "-lm")
+        run(*cc, *WARN, "-o", d / f"ps_{host}", d / "ps.c", *CORE, ALONE, "-lpthread", "-lm")
         run(*emu, d / f"ps_{host}")
         print(f"paired singles ({host}): {len(checks)} arithmetic and {len(q)} quantized cases")
 
@@ -303,7 +304,7 @@ def test_program(d: Path) -> None:
                                      d / "symbols.txt", "--out", gen, "--per-file", 5).strip())
         for host, (cc, emu) in HOSTS.items():
             exe = d / f"prog_{host}{opt}"
-            run(*cc, *WARN, f"-I{gen}", "-o", exe, *gen.glob("*.c"), *CORE, ROOT / "tests/host.c", "-lpthread", "-lm")
+            run(*cc, *WARN, f"-I{gen}", "-o", exe, *gen.glob("*.c"), *CORE, ALONE, ROOT / "tests/host.c", "-lpthread", "-lm")
             got = run(*emu, exe, gen / "image.bin", results)
             if got != want:
                 diff = [(i, g, w) for i, (g, w) in enumerate(zip(got.split(), want.split())) if g != w]
@@ -337,7 +338,7 @@ def test_module(d: Path) -> None:
             raise SystemExit("a label inside a function has no entry")
         for host, (cc, emu) in HOSTS.items():
             exe = d / f"mod_{host}{opt}"
-            run(*cc, *WARN, f"-I{gen}", "-o", exe, *gen.glob("*.c"), *CORE, ROOT / "tests/module_host.c", "-lpthread", "-lm")
+            run(*cc, *WARN, f"-I{gen}", "-o", exe, *gen.glob("*.c"), *CORE, ALONE, ROOT / "tests/module_host.c", "-lpthread", "-lm")
             for base in (0x80900000, 0x80B12340):
                 (d / "linked").write_bytes(make_rso.link(rso, how, base, base + 0x20000, at, r13))
                 got = run(*emu, exe, gen / "image.bin", d / "linked", f"{base:x}", f"{r13:x}", f"{how['run']:x}", "80C00000")
@@ -361,7 +362,10 @@ left 19200
 right 9600
 audio
 picture
-greys 4800
+copied 139072
+size 80060
+greys 0
+wide 1
 buttons 21
 buttons 10
 no pad 1
@@ -446,7 +450,13 @@ def test_system(d: Path, rng: random.Random) -> None:
             glow = shot.read_bytes()[54 + 355 * 640 * 3 + 30:][:3]
             if max(abs(v - 19) for v in glow) > 1:  # red's brightness, 76, less half, halved
                 raise SystemExit(f"the game's glow is wrong: {glow!r}")
-            print("system: the guest's picture and its glow, through the GPU")
+            at = lambda x, y: tuple(shot.read_bytes()[54 + (359 - y * 360 // 456) * 640 * 3 + 3 * x:][:3])
+            if max(at(424, 235)) < 250 or min(at(424, 235)) < 250 or at(415, 232)[0] > 100 or at(532, 232) != (64, 64, 64):
+                raise SystemExit(f"the game's button is wrong: {at(424, 235)} {at(415, 232)} {at(532, 232)}")
+            if (disc / "folhas.txt").read_text() != "8: 189,52 215,78 as 64x64\n8: 10,20 30,40 as 64x64\n" or \
+                    (disc / "folha_008.bmp").read_bytes()[54:] != b"@" * (256 * 256 * 3):
+                raise SystemExit("the sheets kept to find the buttons are wrong")
+            print("system: the guest's picture, its glow and a button, through the GPU")
         sound = disc / "som.wav"
         if host == "x86" and (not sound.exists() or max(sound.read_bytes()[45:4000:2]) != 75):  # the triangle's top, 19200
             raise SystemExit("the guest's sound didn't reach som.wav")
@@ -463,7 +473,11 @@ def have_opengl(d: Path) -> bool:
 
 def test_graphics(d: Path) -> None:
     exe = d / "gx_test"
-    src = [ROOT / "tests/gx_test.c", *(ROOT / "runtime" / f"{n}.c" for n in ("gx_shader", "gx_texture", "gpu_gl"))]
+    src = [ROOT / "tests/gx_test.c", ALONE, *(ROOT / "runtime" / f"{n}.c" for n in ("gx_shader", "gx_texture", "gx_icon", "gpu_gl"))]
+    parts = [ALONE, *(ROOT / "runtime" / f"{n}.c" for n in ("gx_shader", "gx_texture", "gx_icon", "gpu_none"))]
+    for name, (cc, emu) in {"x86": HOSTS["x86"], "ppc": HOSTS["ppc"], "ppc with vectors": ([PPC + "gcc", "-static", "-ffp-contract=off", "-mcpu=7400", "-maltivec"], QEMU)}.items():
+        run(*cc, "-std=gnu17", *WARN, "-Wno-psabi", "-o", d / "vertex_test", ROOT / "tests/vertex_test.c", *parts, "-lm", "-lpthread")
+        print(f"graphics ({name}): {run(*emu, d / 'vertex_test').strip()}, as one number at a time")
     if not have_opengl(d):
         print("graphics: SKIPPED, no OpenGL to build with (libegl-dev, libgl-dev)")
         return

@@ -1,49 +1,68 @@
 /* Functions of the game itself that need the host's help. */
 #include "gx.h"
+#include <setjmp.h>
+#include <stdio.h>
 
 void orig_glare_filter_capture(Ctx *c);
-void orig_GXPeekARGB(Ctx *c);
-void orig_GXPokeARGB(Ctx *c);
+void orig_GXDrawDone(Ctx *c);
 void orig_get_option_cfg__FUc(Ctx *c);
-
-/* ---- the glow over a scene ----
- * glare_filter_capture shrinks the picture, then reads every pixel of the small one from the frame buffer and writes its
- * brightness back, darkened. Here the frame buffer is the GPU's, which does that step instead: command 0x70-0x73 of
- * gx_fifo.c, put where the first pixel is read. What the loop reads is a grey that asks for the least work. */
-static struct { int on; uint32_t dark, bright, shift, width, height, grey; float dark_scale, bright_scale; } glare;
+void orig_put_button_icon_tex__FsssUlUcUcUs(Ctx *c);
+void orig_draw_sprite__FRC10_SPR_DATA_PC10_mh_ivec2_(Ctx *c);
+void guest_GXSetTexCopySrc(Ctx *c);
+void guest_GXSetTexCopyDst(Ctx *c);
+void guest_GXCopyTex(Ctx *c);
+void guest_GXInvalidateTexAll(Ctx *c);
 
 static void bp(uint32_t r, uint32_t v) { gx_write(0x61, 1); gx_write(r << 24 | (v & 0xFFFFFF), 4); }
+
+/* ---- the glow over a scene ----
+ * glare_filter_capture shrinks the picture, waits for the GPU, turns every pixel of the small one into its darkened
+ * brightness with reads and writes of the frame buffer, and copies the result. Here the frame buffer is the GPU's, which
+ * does that step instead: commands 0x70 to 0x73 of gx_fifo.c. So the original is left where it would wait, which also
+ * lets the game go on while the renderer draws. */
+static jmp_buf glare_out;
+static int glare_on;
+
 static uint32_t fixed(float f) { return f <= 0 ? 0 : f >= 255 ? 255u << 16 : (uint32_t)(f * 65536 + .5f); }
+static uint32_t level(uint32_t v) { return v > 255 ? 255 : v; }
 
 void hle_glare_filter_capture(Ctx *c)
 {
-    uint32_t p = c->r[3], times = rt_r32(p + 0x10);
-    glare.dark = rt_r32(p + 0x28);
-    glare.bright = rt_r32(p + 0x2C);
-    if (glare.dark > 255) glare.dark = 255;
-    if (glare.bright > 255) glare.bright = 255;
-    glare.shift = rt_r32(p + 0x18) & 7;
-    glare.dark_scale = rt_f32(rt_r32(p + 0x30));
-    glare.bright_scale = rt_f32(rt_r32(p + 0x34));
-    glare.width = (rt_r16(p + 0x1C) * 2u & 0xFFFF) >> (times & 15);
-    glare.height = (rt_r16(p + 0x1E) * 2u & 0xFFFF) >> (times & 15);
-    glare.grey = 0xFF000000u | glare.dark * 0x010101u;
-    glare.on = glare.width && glare.height && glare.width <= 640 && glare.height <= 528;
-    orig_glare_filter_capture(c);
-    glare.on = 0;
+    static Ctx saved;                        /* only the game's main thread draws */
+    uint32_t p = c->r[3], times = rt_r32(p + 0x10) & 15;
+    uint32_t w = (rt_r16(p + 0x1C) * 2u & 0xFFFF) >> times, h = (rt_r16(p + 0x1E) * 2u & 0xFFFF) >> times;
+    if (!w || !h || w > 640 || h > 528) { orig_glare_filter_capture(c); return; }
+    saved = *c;
+    glare_on = 1;
+    if (!setjmp(glare_out)) orig_glare_filter_capture(c);
+    glare_on = 0;
+    c = rt_running;                          /* the same, but a register may not have kept it */
+    *c = saved;
+    p = c->r[3];
+    times = rt_r32(p + 0x10) & 15;
+    w = (rt_r16(p + 0x1C) * 2u & 0xFFFF) >> times;
+    h = (rt_r16(p + 0x1E) * 2u & 0xFFFF) >> times;
+    bp(0x70, level(rt_r32(p + 0x28)) | level(rt_r32(p + 0x2C)) << 8 | (rt_r32(p + 0x18) & 7) << 16);
+    bp(0x71, fixed(rt_f32(rt_r32(p + 0x30))));
+    bp(0x72, fixed(rt_f32(rt_r32(p + 0x34))));
+    bp(0x73, (w - 1) | (h - 1) << 10);
+#define CALL(name, a, b, d, e) (c->r[3] = (a), c->r[4] = (b), c->r[5] = (d), c->r[6] = (e), guest_##name(c))
+    CALL(GXSetTexCopySrc, 0, 0, w, h);
+    CALL(GXSetTexCopyDst, w, h, 6, 0);
+    CALL(GXCopyTex, rt_r32(p + 8), 0, 0, 0);
+    CALL(GXInvalidateTexAll, 0, 0, 0, 0);
+    rt_w16(p + 0x14, (uint16_t)w);           /* the copy filter that it would set back isn't used here */
+    rt_w16(p + 0x16, (uint16_t)h);
 }
-void hle_GXPeekARGB(Ctx *c) /* (x, y, to) */
+void hle_GXDrawDone(Ctx *c)
 {
-    if (!glare.on) { orig_GXPeekARGB(c); return; }
-    if (!(c->r[3] | c->r[4])) {
-        bp(0x70, glare.dark | glare.bright << 8 | glare.shift << 16);
-        bp(0x71, fixed(glare.dark_scale));
-        bp(0x72, fixed(glare.bright_scale));
-        bp(0x73, (glare.width - 1) | (glare.height - 1) << 10);
-    }
-    rt_w32(c->r[5], glare.grey);
+    if (glare_on) longjmp(glare_out, 1);
+    orig_GXDrawDone(c);
 }
-void hle_GXPokeARGB(Ctx *c) { if (!glare.on) orig_GXPokeARGB(c); }
+
+/* ---- a wide screen ----
+ * The console's setting, which the game has a view and a layout of its own for: 1 is 16:9. */
+void hle_SCGetAspectRatio(Ctx *c) { c->r[3] = 1; }
 
 /* ---- the buttons that the game shows ----
  * Option 7 is the controller: 0 the Wii Remote, 1 and 2 the Classic Controller's two kinds. The game shows the buttons
@@ -55,4 +74,83 @@ void hle_get_option_cfg__FUc(Ctx *c)
     uint32_t option = c->r[3] & 255, from = c->lr;
     orig_get_option_cfg__FUc(c);
     if (option == 7 && !c->r[3] && !strstr(rt_name(from), "option_cfg_eq_ck")) c->r[3] = 2;
+}
+
+/* The drawings of those buttons are parts of sheets that the game draws its sprites from, by a slot and two corners.
+ * Those known here are drawn with one of gx_icon.c's instead: commands 0x74 to 0x76 of gx_fifo.c. */
+static const struct { uint8_t slot, icon; int16_t u0, v0, u1, v1; } drawings[] = {
+    {8, ICON_A, 163, 52, 189, 78},           /* the Remote's A */
+    {8, ICON_A, 189, 52, 215, 78},           /* the Classic Controller's a */
+};
+static int button(uint32_t slot, const int16_t uv[4])
+{
+    for (uint32_t i = 0; i < sizeof drawings / sizeof *drawings; i++)
+        if (drawings[i].slot == slot && drawings[i].u0 == uv[0] && drawings[i].v0 == uv[1] && drawings[i].u1 == uv[2] && drawings[i].v1 == uv[3]) return drawings[i].icon;
+    return 0;
+}
+
+/* To find out the others, the sheets and the parts drawn are kept beside a test's pictures */
+enum { PARTS = 2048 };
+static struct { uint16_t slot; int16_t uv[4], w, h; } parts[PARTS];
+static uint32_t part_count, parts_told;
+static void note(uint32_t slot, const int16_t uv[4], int w, int h)
+{
+    static uint16_t table[2 * PARTS];        /* 1 + an index */
+    static uint8_t seen[32];
+    if (!rt_extras()) return;
+    if (!(seen[slot >> 3 & 31] >> (slot & 7) & 1)) { seen[slot >> 3 & 31] |= (uint8_t)(1 << (slot & 7)); bp(0x77, slot); }
+    uint32_t i = slot * 31;
+    for (int k = 0; k < 4; k++) i = i * 263 + (uint16_t)uv[k];
+    for (i ^= i >> 12;; i++) {
+        uint32_t at = table[i % (2 * PARTS)];
+        if (!at) break;
+        if (parts[at - 1].slot == slot && !memcmp(parts[at - 1].uv, uv, 8)) return;
+    }
+    if (part_count == PARTS) return;
+    parts[part_count].slot = (uint16_t)slot;
+    memcpy(parts[part_count].uv, uv, 8);
+    parts[part_count].w = (int16_t)w;
+    parts[part_count].h = (int16_t)h;
+    table[i % (2 * PARTS)] = (uint16_t)(part_count + 1);
+    __atomic_store_n(&part_count, part_count + 1, __ATOMIC_RELEASE);
+}
+void game_report(void)
+{
+    uint32_t n = __atomic_load_n(&part_count, __ATOMIC_ACQUIRE);
+    char path[512];
+    if (n == parts_told || !rt_extras()) return;
+    snprintf(path, sizeof path, "%s/folhas.txt", rt_extras());
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    for (uint32_t i = 0; i < n; i++)
+        fprintf(f, "%u: %d,%d %d,%d as %dx%d\n", parts[i].slot, parts[i].uv[0], parts[i].uv[1], parts[i].uv[2], parts[i].uv[3], parts[i].w, parts[i].h);
+    fclose(f);
+    parts_told = n;
+}
+
+static void with_button(Ctx *c, uint32_t slot, const int16_t uv[4], int w, int h, void (*draw)(Ctx *))
+{
+    int icon = button(slot, uv);
+    note(slot, uv, w, h);
+    if (icon) {
+        bp(0x75, (uint32_t)uv[0] | (uint32_t)uv[1] << 12);
+        bp(0x76, (uint32_t)uv[2] | (uint32_t)uv[3] << 12);
+        bp(0x74, (uint32_t)icon);
+    }
+    draw(c);
+    if (icon) bp(0x74, 0);
+}
+void hle_draw_sprite__FRC10_SPR_DATA_PC10_mh_ivec2_(Ctx *c)
+{
+    uint32_t p = c->r[3];
+    int16_t uv[4];
+    for (uint32_t i = 0; i < 4; i++) uv[i] = (int16_t)rt_r16(p + 0x14 + 2 * i);
+    with_button(c, rt_r8(p + 0x12), uv, (int16_t)rt_r16(p + 8), (int16_t)rt_r16(p + 10), orig_draw_sprite__FRC10_SPR_DATA_PC10_mh_ivec2_);
+}
+void hle_put_button_icon_tex__FsssUlUcUcUs(Ctx *c) /* (x, y, size, colour, which, widened, slot) */
+{
+    static const int16_t of[4][4] = {{163, 52, 189, 78}, {31, 46, 52, 67}, {189, 52, 215, 78}, {228, 208, 249, 229}};
+    uint32_t which = c->r[7] & 255;
+    if (which > 3) { orig_put_button_icon_tex__FsssUlUcUcUs(c); return; }
+    with_button(c, c->r[9] & 0xFFFF, of[which], (int16_t)c->r[5], (int16_t)c->r[5], orig_put_button_icon_tex__FsssUlUcUcUs);
 }
