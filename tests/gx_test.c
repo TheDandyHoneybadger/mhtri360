@@ -403,6 +403,13 @@ static void indirect(void)
     expect("an indirect offset that wraps", 575, 305, 32, 32, 32, 32, 2);
 }
 
+static void title(float x, float y, float u) /* 64x64, with a part of 31x32 of its sheet */
+{
+    float u0 = u / 768, u1 = (u + 31) / 768, v0 = 187.f / 256, v1 = 219.f / 256;
+    w8(0x80); w16(4);
+    vertex(x, y, -1, 0xFFFFFFFF, u0, v0); vertex(x + 64, y, -1, 0xFFFFFFFF, u1, v0);
+    vertex(x + 64, y + 64, -1, 0xFFFFFFFF, u1, v1); vertex(x, y + 64, -1, 0xFFFFFFFF, u0, v1);
+}
 static void buttons(void)
 {
     /* a sheet of 64x64 with a part from 8,16 to 40,48, drawn with a button in its place and then without */
@@ -416,8 +423,11 @@ static void buttons(void)
     quad(100, 200, 64, 64, -1, 0xFFFFFFFF);  /* all of the sheet: the button is where the part was */
     BP(0x74, 0);
     quad(200, 200, 64, 64, -1, 0xFFFFFFFF);
-    quad(352, 362, 32, 24, -1, 0xFFFFFFFF);  /* where the title has its A: the log says so, once */
-    quad(352, 362, 32, 24, -1, 0xFFFFFFFF);
+    memset(rt_ptr(0x80400000u), 0xFF, 768 * 256 * 2);
+    texture_map(0, 0x400000, 768, 256, 5, 0);
+    BP(0x30, 767); BP(0x31, 255);
+    title(400, 200, 524);                    /* the title's A, and the part beside it */
+    title(464, 200, 400);
     go();
     uint8_t p[4];
     pixel(115, 232, p);
@@ -426,6 +436,9 @@ static void buttons(void)
     expect("its letter is white", 124, 235, 255, 255, 255, 255, 2);
     expect("a button only where it is asked for", 232, 232, 64, 64, 64, 64, 1);
     expect("what came before it", 332, 232, 64, 64, 64, 64, 1);
+    pixel(415, 232, p);
+    check("the title's button is red", p[0] > 120 && p[0] > p[1] + 60 && p[0] > p[2] + 60);
+    expect("the rest of its sheet", 496, 232, 255, 255, 255, 255, 1);
 }
 
 static void many_shaders(void) /* the features that random colours don't reach, for the compilers */

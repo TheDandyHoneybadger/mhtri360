@@ -46,7 +46,7 @@ PPCHalt
 # the movies' pictures
 THPVideoDecode
 
-# the glow over a scene, a wide screen, and the buttons that the game shows (runtime/game.c)
+# the glow over a scene, a wide screen, the buttons that the game shows, the hunter's face (runtime/game.c)
 glare_filter_draw
 glare_filter_capture
 GXDrawDone
@@ -60,6 +60,8 @@ get_arena_cfg__FUcUc
 draw_sprite__FRC10_SPR_DATA_PC10_mh_ivec2_
 put_button_icon_tex__FsssUlUcUcUs
 strap_task
+face_draw
+face_tex_load
 
 # modules: their code has to be found where the game puts it
 RSONotifyModuleLoaded

@@ -1,11 +1,16 @@
 /* IOS, the Wii's I/O processor, as its clients see it: /dev/di (the disc), files of the NAND, /dev/es, /dev/stm.
- * Requests are served at once; an asynchronous one's callback runs as an interrupt, as on the console. */
+ * Requests are served at once, but for the asynchronous reads and writes of files: those go to a thread, for the game to
+ * mix its sound meanwhile. An asynchronous request's callback runs as an interrupt, as on the console. */
 #include "rt_sys.h"
 #include "funcs.h"
 #include <dirent.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#ifdef MHTRI360_XENON
+#include <xsdk/thread.h>
+#endif
 
 enum { E_INVAL = -101, E_ACCESS = -102, E_EXIST = -105, E_NOENT = -106, IPC_ENOENT = -6, IPC_EINVAL = -4 };
 
@@ -496,10 +501,70 @@ static int32_t do_ioctlv(int32_t fd, uint32_t cmd, uint32_t in, uint32_t out, ui
     return IPC_EINVAL;
 }
 
+/* ---- the thread for files ----
+ * Its jobs are done in order. The game's thread adds them and, at a poll, hands the results to their callbacks. */
+enum { JOBS = 16, READ_DISC, READ_FILE, WRITE_FILE };
+static struct { uint64_t off; int kind; int32_t fd, result; uint32_t addr, size, fn, arg; } jobs[JOBS];
+static uint32_t jobs_in, jobs_done, jobs_told, file_jobs; /* file_jobs: the last one on a file of the NAND, plus 1 */
+static pthread_mutex_t jobs_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t jobs_wake = PTHREAD_COND_INITIALIZER;
+#define LOAD(v) __atomic_load_n(&(v), __ATOMIC_ACQUIRE)
+
+static void do_job(uint32_t i)
+{
+    i %= JOBS;
+    if (jobs[i].kind == READ_DISC) { rt_disc_read(jobs[i].off, jobs[i].addr, jobs[i].size); jobs[i].result = 1; }
+    else jobs[i].result = do_transfer(jobs[i].fd, jobs[i].addr, jobs[i].size, jobs[i].kind == WRITE_FILE);
+}
+static void *files(void *arg)
+{
+    (void)arg;
+#ifdef MHTRI360_XENON
+    (void)xsdk_thread_move(5);
+#endif
+    for (uint32_t i = 0;; i++) {
+        pthread_mutex_lock(&jobs_lock);
+        while (jobs_in == i) pthread_cond_wait(&jobs_wake, &jobs_lock);
+        pthread_mutex_unlock(&jobs_lock);
+        do_job(i);
+        __atomic_store_n(&jobs_done, i + 1, __ATOMIC_RELEASE);
+    }
+    return NULL;
+}
+static void wait_for_jobs(uint32_t upto) { for (uint32_t since = 0; (int32_t)(LOAD(jobs_done) - upto) < 0;) rt_rest(&since); }
+static void files_settled(void) { wait_for_jobs(file_jobs); } /* before anything else is done with the NAND */
+
+void rt_ios_tick(void)
+{
+    for (; jobs_told != LOAD(jobs_done); jobs_told++)
+        rt_call_back(jobs[jobs_told % JOBS].fn, (uint32_t)jobs[jobs_told % JOBS].result, jobs[jobs_told % JOBS].arg);
+}
+static void add_job(int kind, uint64_t off, int32_t fd, uint32_t addr, uint32_t size, uint32_t fn, uint32_t arg)
+{
+    static int started;
+    if (!started) {
+        pthread_attr_t a;
+        pthread_t id;
+        pthread_attr_init(&a);
+        pthread_attr_setstacksize(&a, 256 * 1024);
+        started = pthread_create(&id, &a, files, NULL) ? -1 : 1;
+        if (started > 0) pthread_detach(id);
+    }
+    if (jobs_in - jobs_told == JOBS) { wait_for_jobs(jobs_told + 1); rt_ios_tick(); }
+    uint32_t i = jobs_in % JOBS;
+    jobs[i].kind = kind; jobs[i].off = off; jobs[i].fd = fd; jobs[i].addr = addr; jobs[i].size = size; jobs[i].fn = fn; jobs[i].arg = arg;
+    if (kind != READ_DISC) file_jobs = jobs_in + 1;
+    if (started < 0) { do_job(jobs_in); jobs_in++; jobs_done = jobs_in; return; }
+    pthread_mutex_lock(&jobs_lock);
+    jobs_in++;
+    pthread_cond_signal(&jobs_wake);
+    pthread_mutex_unlock(&jobs_lock);
+}
+
 #define R(n) c->r[n]
 /* Runs a request; the asynchronous form answers 0 now and gives the result to its callback */
-#define SYNC(name, expr) void hle_##name(Ctx *c) { R(3) = (uint32_t)(expr); }
-#define ASYNC(name, cb, expr) void hle_##name(Ctx *c) { int32_t v = (expr); rt_call_back(R(cb), (uint32_t)v, R((cb) + 1)); R(3) = 0; }
+#define SYNC(name, expr) void hle_##name(Ctx *c) { files_settled(); R(3) = (uint32_t)(expr); }
+#define ASYNC(name, cb, expr) void hle_##name(Ctx *c) { files_settled(); int32_t v = (expr); rt_call_back(R(cb), (uint32_t)v, R((cb) + 1)); R(3) = 0; }
 #define FD (int32_t)R(3)
 SYNC(IOS_Open, do_open(R(3), R(4)))
 SYNC(IOS_OpenTimed, do_open(R(3), R(4)))
@@ -508,16 +573,30 @@ SYNC(IOS_Close, do_close(FD))
 SYNC(IOS_CloseTimed, do_close(FD))
 ASYNC(IOS_CloseAsync, 4, do_close(FD))
 SYNC(IOS_Read, do_transfer(FD, R(4), R(5), 0))
-ASYNC(IOS_ReadAsync, 6, do_transfer(FD, R(4), R(5), 0))
+void hle_IOS_ReadAsync(Ctx *c) { add_job(READ_FILE, 0, FD, R(4), R(5), R(6), R(7)); R(3) = 0; }
 SYNC(IOS_Write, do_transfer(FD, R(4), R(5), 1))
-ASYNC(IOS_WriteAsync, 6, do_transfer(FD, R(4), R(5), 1))
+void hle_IOS_WriteAsync(Ctx *c) { add_job(WRITE_FILE, 0, FD, R(4), R(5), R(6), R(7)); R(3) = 0; }
 ASYNC(IOS_SeekAsync, 6, do_seek(FD, (int32_t)R(4), R(5)))
 SYNC(IOS_Ioctlv, do_ioctlv(FD, R(4), R(5), R(6), R(7)))
 ASYNC(IOS_IoctlvAsync, 8, do_ioctlv(FD, R(4), R(5), R(6), R(7)))
-void hle_IOS_Ioctl(Ctx *c) { int later = 0; R(3) = (uint32_t)do_ioctl(FD, R(4), R(5), R(7), R(8), &later); }
+void hle_IOS_Ioctl(Ctx *c)
+{
+    int later = 0;
+    if (kind_of(FD) == DI) wait_for_jobs(jobs_in); else files_settled();
+    R(3) = (uint32_t)do_ioctl(FD, R(4), R(5), R(7), R(8), &later);
+}
 void hle_IOS_IoctlAsync(Ctx *c)
 {
     int later = 0;
+    if (kind_of(FD) == DI && R(4) == 0x71) { /* a read of the disc */
+        uint32_t size = rt_r32(R(5) + 4);
+        if (size <= R(8) && guest_range(R(7), size)) {
+            add_job(READ_DISC, (uint64_t)rt_r32(R(5) + 8) << 2, 0, R(7), size, R(9), R(10));
+            R(3) = 0;
+            return;
+        }
+    }
+    if (kind_of(FD) != DI) files_settled();
     int32_t v = do_ioctl(FD, R(4), R(5), R(7), R(8), &later);
     if (!later) rt_call_back(R(9), (uint32_t)v, R(10));
     R(3) = 0;

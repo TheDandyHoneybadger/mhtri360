@@ -222,6 +222,7 @@ void rt_poll(Ctx *c)
     int any = 1;
     gx_publish();
     rt_pad_tick();
+    rt_ios_tick();
     if (rt_dec_due()) interrupt(c, DECREMENTER);
     else if (cb_head != cb_tail) interrupt(c, CALLBACK);
     else if (rt_token_due()) interrupt(c, INT_PE_TOKEN);

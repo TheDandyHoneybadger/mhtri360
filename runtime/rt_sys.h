@@ -25,6 +25,7 @@ int rt_boot(const char *dir, unsigned seconds); /* 0 seconds: until the game end
 int rt_disc_open(const char *dir);                      /* the folder with sys/ and files/ */
 void rt_disc_read(uint64_t off, uint32_t addr, uint32_t size);
 void rt_nand_init(void);
+void rt_ios_tick(void);                                 /* the callbacks of the reads and writes that are done */
 void rt_rest(uint32_t *since);                           /* for a loop that waits; *since starts at 0 */
 int rt_option(const char *name);                        /* whether <name>.txt is in the game's folder */
 const char *rt_extras(void);                            /* a folder for what helps development, or NULL */

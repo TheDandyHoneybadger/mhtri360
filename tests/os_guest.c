@@ -187,6 +187,9 @@ STUB void strap_task(u8 *task)
     strap_steps = strap_steps * 10 + task[8];
     if (task[8] == 4 ? ++*(short *)(task + 12) > 20 : task[8] < 5) task[8]++;
 }
+static u32 faces_drawn;                     /* a changed face is drawn once, and then again for a while */
+STUB void face_draw(void) { volatile u8 *f = (volatile u8 *)0x806694E8; if (*f == 1 && f[0x13] && f[0x4B0]) { faces_drawn++; f[0x4B0] = 0; } }
+STUB void face_tex_load(u8 sex, u32 face, u8 mode) { (void)sex; (void)face; (void)mode; *(volatile u8 *)0x806694E8 = 1; }
 STUB u32 option_cfg_eq_ck(u8 player, u8 i, u8 v) { (void)player; return get_option_cfg__FUc(i) == v ? 1 : 0; }
 
 static void picture(void) /* the left half red, the right half green, by indexed 16-bit positions */
@@ -329,6 +332,15 @@ void guest_main(void)
     static u8 task[32] __attribute__((aligned(4)));
     while (task[8] < 5) strap_task(task);
     say_num("strap ", strap_steps);
+    volatile u8 *face = (volatile u8 *)0x806694E8;
+    for (u32 i = 0; i < 0x4D0; i++) face[i] = 0;
+    face[0] = face[0x13] = face[0x4B0] = 1;
+    for (int i = 0; i < 200; i++) face_draw(); /* 1 and 15 more */
+    face[0x4B0] = 1;
+    face_draw();
+    face_tex_load(0, 1, 0);                  /* other files: that one isn't drawn again */
+    for (int i = 0; i < 200; i++) face_draw();
+    say_num("faces ", (faces_drawn == 17) * 1000 + faces_drawn - 1);
     static u8 samples_[10][0x36] __attribute__((aligned(4)));
     u32 type = 0;
     WPADInit();

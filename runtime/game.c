@@ -9,6 +9,8 @@ void orig_GXDrawDone(Ctx *c);
 void orig_get_option_cfg__FUc(Ctx *c);
 void orig_get_arena_cfg__FUcUc(Ctx *c);
 void orig_strap_task(Ctx *c);
+void orig_face_draw(Ctx *c);
+void orig_face_tex_load(Ctx *c);
 void orig_put_button_icon_tex__FsssUlUcUcUs(Ctx *c);
 void orig_draw_sprite__FRC10_SPR_DATA_PC10_mh_ivec2_(Ctx *c);
 void guest_GXSetTexCopySrc(Ctx *c);
@@ -90,6 +92,23 @@ void hle_strap_task(Ctx *c)
     orig_strap_task(c);
 }
 
+/* ---- a hunter's skin and face ----
+ * face_draw paints them over two small textures, only when something in them changes, and copies them from the frame
+ * buffer. If that one time a draw is lost the hunter stays black: Xenia leaves out what its shaders aren't ready for. So
+ * the same is painted some more times in the next pictures, but no longer once other files take the place of its own. */
+enum { FACES = 0x806694E8, FACE_ON = 0x13, FACE_CHANGED = 0x4B0, FACE_COUNT = 10, AGAIN = 120 };
+static uint8_t again[FACE_COUNT];
+void hle_face_draw(Ctx *c)
+{
+    for (uint32_t i = 0; i < FACE_COUNT; i++) {
+        if (rt_r8(FACES) != 1 || !rt_r8(FACES + FACE_ON + i)) again[i] = 0; /* its files aren't there, or it isn't shown */
+        else if (rt_r8(FACES + FACE_CHANGED + i)) again[i] = AGAIN;
+        else if (again[i] && --again[i] % 8 == 0) rt_w8(FACES + FACE_CHANGED + i, 1);
+    }
+    orig_face_draw(c);
+}
+void hle_face_tex_load(Ctx *c) { memset(again, 0, sizeof again); orig_face_tex_load(c); }
+
 /* ---- the buttons that the game shows ----
  * Option 7 is the controller: 0 the Wii Remote, 1 and 2 the Classic Controller's two kinds. The game shows the buttons
  * of what it says, and it starts at 0 whatever is connected. The pad is always a Classic Controller here, whose letters
@@ -119,10 +138,10 @@ enum { SPRITES = 0x80794B80, SPRITE_BYTES = 0x24 }; /* a pointer to the game's t
 static const struct { uint8_t icon; int16_t u0, v0, u1, v1; } drawings[] = {
     /* By place, as rt_pad.c has them: A is the 360's B, B its A, Y its X, and X its Y */
     {ICON_B, 163, 52, 189, 78}, {ICON_B, 86, 152, 108, 174}, /* the Remote's A */
-    {ICON_B, 189, 52, 215, 78},              /* and the Classic Controller's */
+    {ICON_B, 189, 52, 215, 78}, {ICON_B, 207, 207, 228, 229}, /* and the Classic Controller's */
     {ICON_A, 228, 207, 249, 229},            /* b */
     {ICON_X, 225, 27, 251, 53}, {ICON_X, 228, 229, 250, 251}, /* y */
-    {ICON_LB, 199, 32, 225, 52}, {ICON_RB, 207, 188, 236, 207},
+    {ICON_LB, 199, 32, 225, 52}, {ICON_LB, 207, 169, 236, 188}, {ICON_RB, 207, 188, 236, 207},
     {ICON_CLICK, 31, 46, 52, 67},            /* the Remote's B, which opens the pointer */
     {ICON_DPAD, 138, 108, 162, 133},
     {ICON_START, 30, 23, 52, 45}, {ICON_BACK, 8, 23, 30, 45},

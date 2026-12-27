@@ -96,8 +96,7 @@ python3 tests/run_tests.py
   Classic Controller. Os que estão na tabela `drawings` saem como os do Xbox 360: A, B, X, LB, RB, Start, Back,
   o direcional e o analógico esquerdo apertado (o B do Wii Remote). Faltam o Y (o X do Classic Controller), LT e RT. `tools/icones.py` põe os `.png` no programa, e `runtime/gx_icon.c` os entrega à GPU.
 - No teste no PC e no Xenia, o log também traz, em linhas `[drawing]`, o desenho dos botões e, com o
-  número 999, a folha inteira deles. As linhas `[press]` dizem o que é desenhado onde o título mostra "PRESS A", que ainda
-  aparece com o botão do Wii.
+  número 999, a folha inteira deles.
 - Para achar os outros botões, o teste no PC (em `capturas`) e o Xenia (em `cache\folhas`) guardam as folhas de sprites
   que o jogo usa, `folha_*`, e a lista das partes desenhadas, `folhas.txt`. O console não grava nada disso.
 - A linha `[time]` do log diz quanto o jogo, o renderizador e a thread da GPU levam por quadro.
