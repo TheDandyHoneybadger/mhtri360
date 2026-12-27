@@ -46,6 +46,12 @@ PPCHalt
 # the movies' pictures
 THPVideoDecode
 
+# the glow over a scene, and the buttons that the game shows (runtime/game.c)
+glare_filter_capture
+GXPeekARGB
+GXPokeARGB
+get_option_cfg__FUc
+
 # modules: their code has to be found where the game puts it
 RSONotifyModuleLoaded
 

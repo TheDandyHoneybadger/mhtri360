@@ -178,7 +178,7 @@ void rt_disc_boot_info(void)
 }
 
 /* ---- handles ---- */
-enum { FREE, DI, ES, STM, FS, NAND_FILE };
+enum { FREE, DI, ES, STM, FS, HID, NAND_FILE };
 enum { HANDLES = 32 };
 static struct { int kind, mode; FILE *f; } handles[HANDLES];
 
@@ -194,6 +194,7 @@ static int kind_of(int32_t fd) { return fd >= 0 && fd < HANDLES ? handles[fd].ki
 /* ---- the NAND: a folder on the host ---- */
 /* The host's path for a NAND path in guest memory; 0 when it isn't a plain absolute path */
 static char nand[320]; /* the folder that stands for the console's NAND */
+static int by_copy;    /* Xenia loses sight of a file that is moved to another folder, until it starts again */
 static int nand_path(uint32_t p, char *out, size_t room)
 {
     char s[65];
@@ -209,6 +210,19 @@ static int exists(const char *p) { struct stat s; return !stat(p, &s); }
 
 static void make_dir(const char *p) { if (!exists(p)) mkdir(p, 0777); }
 
+static int move_file(const char *from, const char *to)
+{
+    if (!by_copy || is_dir(from)) return rename(from, to);
+    static uint8_t part[16384];
+    FILE *in = fopen(from, "rb"), *out = in ? fopen(to, "wb") : NULL;
+    int ok = out != NULL;
+    for (size_t n; ok && (n = fread(part, 1, sizeof part, in));) ok = fwrite(part, 1, n, out) == n;
+    if (in) { ok = ok && !ferror(in); fclose(in); }
+    if (out && fclose(out)) ok = 0;
+    if (!ok) { if (out) remove(to); return -1; }
+    return remove(from);
+}
+
 static void make_nand(void)
 {
     static const char *const dirs[] = {"", "/tmp", "/shared2", "/title"};
@@ -221,14 +235,20 @@ static void make_nand(void)
 }
 void rt_nand_init(void)
 {
+#ifndef MHTRI360_XENON
+    snprintf(nand, sizeof nand, "%s/nand_teste", root); /* a test's saves aren't the player's */
+    make_nand();
+#else
+    /* The folder being there says nothing: it may have come with the game's files, where nothing can be written */
+    char p[400];
     snprintf(nand, sizeof nand, "%s/nand", root);
     make_nand();
-#ifdef MHTRI360_XENON
-    char p[400];
-    snprintf(p, sizeof p, "%s/tmp", nand);
-    if (exists(p)) return;
+    snprintf(p, sizeof p, "%s/tmp/test", nand);
+    FILE *f = fopen(p, "wb");
+    if (f) { fclose(f); remove(p); return; }
     rt_log("[ios] can't write beside the .xex, as in Xenia: saves go to cache:\\nand\n");
     snprintf(nand, sizeof nand, "cache:/nand");
+    by_copy = 1;
     make_nand();
 #endif
 }
@@ -263,7 +283,7 @@ static int32_t fs_ioctl(uint32_t cmd, uint32_t in, uint32_t out)
         if (!nand_path(in, a, sizeof a) || !nand_path(in + 64, b, sizeof b)) return E_INVAL;
         if (!exists(a)) return E_NOENT;
         if (exists(b)) remove(b);
-        return rename(a, b) ? E_ACCESS : 0;
+        return move_file(a, b) ? E_ACCESS : 0;
     default: rt_log("[ios] /dev/fs: ioctl %u isn't implemented\n", cmd); return E_INVAL;
     }
 }
@@ -374,7 +394,7 @@ static int32_t es_ioctlv(uint32_t cmd, uint32_t in, uint32_t out, uint32_t vec)
 static int32_t do_open(uint32_t path, uint32_t mode)
 {
     static const struct { const char *name; int kind; } devices[] = {
-        {"/dev/di", DI}, {"/dev/es", ES}, {"/dev/fs", FS}, {"/dev/stm/immediate", STM}, {"/dev/stm/eventhook", STM}};
+        {"/dev/di", DI}, {"/dev/es", ES}, {"/dev/fs", FS}, {"/dev/stm/immediate", STM}, {"/dev/stm/eventhook", STM}, {"/dev/usb/hid", HID}};
     char s[65], host[600];
     int i = 0;
     while (i < 64 && (s[i] = (char)rt_r8(path + i))) i++;
@@ -420,6 +440,11 @@ static int32_t do_ioctl(int32_t fd, uint32_t cmd, uint32_t in, uint32_t out, uin
     case DI: return di_ioctl(cmd, in, out, out_size);
     case FS: return fs_ioctl(cmd, in, out);
     case STM: *later = cmd == 0x1000; return 0; /* the hook answers when a button of the console is pressed */
+    case HID: /* USB keyboards: none. The game's own on the screen wants the library to start, all the same */
+        if (cmd == 0) { *later = 1; return 0; } /* answers when something is plugged in */
+        if (cmd == 6) return 0x40001;           /* the version */
+        if (cmd == 7) return 0;
+        break;
     case NAND_FILE:
         if (cmd == 11) {
             FILE *f = handles[fd].f;

@@ -361,6 +361,9 @@ left 19200
 right 9600
 audio
 picture
+greys 4800
+buttons 21
+buttons 10
 no pad 1
 pad 0
 kind 2
@@ -373,11 +376,16 @@ sum {sum}
 bad read 2
 past the end 2
 error 336128
+hid 262145
 create 0
 exists 105
 wrote 8
 got 8
 monster
+moved 0
+again 0
+kept 8
+hunter!
 none 106
 escape 6
 retraces
@@ -415,7 +423,7 @@ def make_disc(d: Path, rng: random.Random) -> int:
 
 def test_system(d: Path, rng: random.Random) -> None:
     make_dol(d, "-O2", "os_guest.c")
-    gen, src = d / "os", [ROOT / "runtime" / f"{n}.c" for n in ("rt_os", "rt_ios", "rt_pad", "main")]
+    gen, src = d / "os", [ROOT / "runtime" / f"{n}.c" for n in ("rt_os", "rt_ios", "rt_pad", "game", "main")]
     run(sys.executable, ROOT / "recomp/recomp.py", "--dol", d / "guest.dol", "--symbols", d / "symbols.txt", "--out", gen,
         "--replace", ROOT / "config/replace.txt", "--allow-missing")
     for host, (cc, emu) in HOSTS.items():
@@ -435,7 +443,10 @@ def test_system(d: Path, rng: random.Random) -> None:
             data = shot.read_bytes()[54 + 100 * 640 * 3:]
             if data[300:303] != b"\0\0\xff" or data[1500:1503] != b"\0\xff\0":
                 raise SystemExit(f"the guest's picture is wrong: {data[300:303]!r} {data[1500:1503]!r}")
-            print("system: the guest's picture, through the GPU")
+            glow = shot.read_bytes()[54 + 355 * 640 * 3 + 30:][:3]
+            if max(abs(v - 19) for v in glow) > 1:  # red's brightness, 76, less half, halved
+                raise SystemExit(f"the game's glow is wrong: {glow!r}")
+            print("system: the guest's picture and its glow, through the GPU")
         sound = disc / "som.wav"
         if host == "x86" and (not sound.exists() or max(sound.read_bytes()[45:4000:2]) != 75):  # the triangle's top, 19200
             raise SystemExit("the guest's sound didn't reach som.wav")

@@ -241,6 +241,17 @@ static V sample(P *p, int map, V uv)
         V y = add(add(mul(part(r, 0), num(.257f)), mul(part(r, 1), num(.504f))), add(mul(part(r, 2), num(.098f)), num(16.f / 255)));
         return p->k->map_kind[map] == COPY_LUMA ? splat(y, 4) : join(splat(y, 3), part(r, 3));
     }
+    case COPY_GLARE: { /* the brightness in whole numbers, less when dark and more when bright, then halved some times */
+        V k = constant(PC_KONST), y, off, in;
+        in = round8(rgb(r));
+        y = ext1(GL_FLOOR, add(add(mul(part(in, 0), num(77.f / 256)), mul(part(in, 1), num(150.f / 256))), mul(part(in, 2), num(29.f / 256))));
+        off = mul(sub(num(1), step(part(k, 0), y)), ext1(GL_FLOOR, mul(y, part(k, 2))));
+        y = sub(y, off);
+        off = mul(sub(num(1), step(y, part(k, 1))), ext1(GL_FLOOR, mul(y, part(k, 3))));
+        y = ext2(GL_MIN, add(y, off), num(255));
+        y = ext1(GL_FLOOR, mul(y, part(constant(PC_KONST + 1), 0)));
+        return join(splat(mul(y, num(1.f / 255)), 3), num(1));
+    }
     case COPY_RED: return splat(part(r, 0), 4);
     case COPY_GREEN: return splat(part(r, 1), 4);
     case COPY_BLUE: return splat(part(r, 2), 4);

@@ -21,7 +21,8 @@ O renderizador, o som e o controle existem e passam nos testes com programas pr�
 - [x] Controle do Xbox 360 como Classic Controller
 - [x] Som: mixer do Wii em uma thread própria, 32 kHz → 48 kHz (testado com um programa próprio)
 - [ ] Gráficos e som do jogo conferidos no console
-- [ ] Saves
+- [x] Saves: gravar, substituir e ler de novo (testado no Xenia com um programa próprio)
+- [x] No Xenia, o jogo passa pelo vídeo de abertura e pelo menu e chega à criação do personagem
 
 ## Uso (Windows)
 
@@ -36,8 +37,8 @@ O `.bat` usa o WSL e instala o Debian se faltar. Na primeira vez ele compila o G
 do que o jogo desenhou nesse teste e, em `som.wav`, o primeiro minuto de som. São os arquivos a enviar quando algo falhar. O resto da pasta contém o seu jogo: não
 envie nem distribua.
 
-Botões, pela posição: A do controle = B do Classic Controller, B = A, X = Y, Y = X, LB/RB = L/R, LT/RT = ZL/ZR,
-Start = +, Back = −.
+Botões, pela letra: A, B, X e Y do controle são os do Classic Controller, LB/RB = L/R, LT/RT = ZL/ZR, Start = +,
+Back = −. O jogo mostra na tela os botões do Classic Controller, então as letras que ele pede são as do seu controle.
 
 No Linux:
 
@@ -67,7 +68,8 @@ python3 tests/run_tests.py
 - O escalonador, os mutexes, os alarmes e a fila do disco são os do próprio jogo, recompilados. O host troca só o que
   toca o hardware (`config/replace.txt`): contextos, interrupções, tempo e as chamadas ao IOS.
 - Cada thread do jogo tem uma thread do host, e só uma roda por vez (`runtime/rt_os.c`).
-- O disco é a pasta extraída, e a NAND é a pasta `nand` ao lado dela (`runtime/rt_ios.c`).
+- O disco é a pasta extraída, e a NAND é a pasta `nand` ao lado dela (`runtime/rt_ios.c`). O teste no PC usa outra,
+  `nand_teste`.
 - Gráficos: `runtime/gx_fifo.c` lê, em uma thread própria, os comandos que o jogo manda ao GX, inclusive as *display
   lists*. `gx_shader.c` escreve em SPIR-V um shader para cada combinação de luzes, coordenadas e TEV, e no console o xsdk
   o compila na primeira vez que aparece. `gpu_xenos.c` desenha em 1280x720 na GPU do Xbox 360; `gpu_gl.c` faz o mesmo no
@@ -75,6 +77,8 @@ python3 tests/run_tests.py
 - Som: a biblioteca AX do jogo manda ao DSP uma lista de comandos a cada 3 ms. `runtime/ax_mix.c` a executa em outro
   núcleo, e `rt_audio.c` leva o resultado às caixas de som. O jogo só recebe o aviso do DSP quando a lista termina.
 - O controle entra no lugar da biblioteca do Wii Remote (`runtime/rt_pad.c`).
+- `runtime/game.c` ajuda funções do próprio jogo: o brilho sobre a cena, que lia pixels da tela um a um, é feito na
+  GPU, e os botões mostrados são os do Classic Controller.
 - Vídeos: `runtime/thp.c` decodifica os quadros THP com vetores, no lugar do decodificador do SDK.
 - Acesso a endereço inválido vai para o log (`[wrong]`, com as chamadas até ali) e o jogo segue.
 - Instrução sem tradução para com uma mensagem. O primeiro uso de cada registrador de hardware vai para o log.

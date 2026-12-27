@@ -13,7 +13,7 @@ if(NOT GAME)
 	message(FATAL_ERROR "no generated code in ${GEN}: run recomp/recomp.py first")
 endif()
 add_executable(mhtri360 ${GAME} runtime/main.c runtime/rt_core.c runtime/rt_hw.c runtime/rt_ios.c runtime/rt_os.c
-	runtime/rt_pad.c runtime/rt_audio.c runtime/ax_mix.c runtime/thp.c runtime/gx_fifo.c runtime/gx_shader.c runtime/gx_texture.c)
+	runtime/rt_pad.c runtime/rt_audio.c runtime/ax_mix.c runtime/thp.c runtime/game.c runtime/gx_fifo.c runtime/gx_shader.c runtime/gx_texture.c)
 target_include_directories(mhtri360 PRIVATE runtime "${GEN}")
 set_target_properties(mhtri360 PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
 # The guest's arithmetic is written out as it was: no fusing of what the game kept apart

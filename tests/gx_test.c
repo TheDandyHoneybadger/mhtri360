@@ -314,6 +314,32 @@ static void textures_(void)
     expect("the right of a copy", 375, 400, 0x40, 0x80, 0xFF, 255, 1);
 }
 
+static int glow(int r, int g, int b, int dark, int bright, float ds, float bs, int shift) /* as the game does it */
+{
+    int y = (r * 77 + g * 150 + b * 29) >> 8;
+    if (y < dark) y -= (int)((float)y * ds);
+    if (y > bright) y += (int)((float)y * bs);
+    return (y > 255 ? 255 : y) >> shift;
+}
+static void glares(void)
+{
+    static const struct { int dark, bright, shift; float ds, bs; } sets[] = {{100, 180, 1, .5f, .25f}, {0, 255, 0, 0, 0}, {200, 210, 2, .75f, 1}, {255, 0, 1, .3f, .7f}};
+    for (int k = 0; k < 4; k++) {
+        uint32_t colors[20];
+        setup();
+        for (int i = 0; i < 20; i++) { colors[i] = rnd() | 255; quad(16.f * (float)(i % 5), 16.f * (float)(i / 5), 16, 16, -1, colors[i]); }
+        quad(80, 0, 16, 64, -1, 0x123456FF);
+        BP(0x70, (uint32_t)(sets[k].dark | sets[k].bright << 8 | sets[k].shift << 16));
+        BP(0x71, (uint32_t)(sets[k].ds * 65536)); BP(0x72, (uint32_t)(sets[k].bs * 65536)); BP(0x73, 79 | 63 << 10);
+        go();
+        for (int i = 0; i < 20; i++) {
+            int y = glow((int)(colors[i] >> 24), (int)(colors[i] >> 16 & 255), (int)(colors[i] >> 8 & 255), sets[k].dark, sets[k].bright, sets[k].ds, sets[k].bs, sets[k].shift);
+            expect("the game's glow", 16 * (i % 5) + 8, 16 * (i / 5) + 8, y, y, y, 255, 1);
+        }
+        expect("beside the glow", 88, 30, 0x12, 0x34, 0x56, 255, 0);
+    }
+}
+
 static void lights(void)
 {
     /* one white diffuse light over a face turned 60 degrees from it, on a perspective screen; then a spotlight's falloff */
@@ -419,6 +445,7 @@ int main(int argc, char **argv)
     random_tev();
     drawing();
     textures_();
+    glares();
     lights();
     indirect();
     many_shaders();

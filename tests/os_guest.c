@@ -137,6 +137,19 @@ static void bp(u32 v) { FIFO8 = 0x61; FIFO32 = v; }
 static void cp(u8 r, u32 v) { FIFO8 = 8; FIFO8 = r; FIFO32 = v; }
 static void xf(u16 r, u32 v) { FIFO8 = 0x10; FIFO16 = 0; FIFO16 = r; FIFO32 = v; }
 static void xff(u16 r, float v) { union { float f; u32 u; } x; x.f = v; xf(r, x.u); }
+STUB void GXPeekARGB(u16 x, u16 y, u32 *color) { *color = *(volatile u32 *)(0xC8000000 | (u32)y << 12 | (u32)x << 2); }
+STUB void GXPokeARGB(u16 x, u16 y, u32 color) { *(volatile u32 *)(0xC8000000 | (u32)y << 12 | (u32)x << 2) = color; }
+static u32 greys;
+typedef struct { u32 pad[4]; s32 times; u32 pad2; u32 shift; short w, h; u32 pad3[2], dark, bright; float dark_by, bright_by; u32 pad4; } Glare;
+STUB void glare_filter_capture(Glare *g) /* the game's loop over the pixels, which the host has the GPU do */
+{
+    for (u16 y = 0; y < g->h * 2; y++)
+        for (u16 x = 0; x < g->w * 2; x++) { u32 v = 0; GXPeekARGB(x, y, &v); greys += v == 0xFF646464; GXPokeARGB(x, y, v); }
+}
+static u8 options[36];
+STUB u8 get_option_cfg__FUc(u8 i) { return options[i]; }
+STUB u32 option_cfg_eq_ck(u8 player, u8 i, u8 v) { (void)player; return get_option_cfg__FUc(i) == v ? 1 : 0; }
+
 static void picture(void) /* the left half red, the right half green, by indexed 16-bit positions */
 {
     static const u32 regs[] = {0x00000010, 0x4000000E, 0x41000018, 0x43000001, 0xF33F0000, 0x28000000, 0xC008FFFA, 0xC108FFD0, 0x5902ACAB, 0xF6000004, 0xF700000E, 0x49000000, 0x4A000000 | 455 << 10 | 639};
@@ -150,6 +163,8 @@ static void picture(void) /* the left half red, the right half green, by indexed
     cp(0x50, 2 << 9 | 1 << 13); cp(0x60, 0); cp(0x70, 3 << 1 | 1 << 13 | 5 << 14); cp(0xA0, (u32)corners & 0x3FFFFFFF); cp(0xB0, 4);
     FIFO8 = 0x80; FIFO16 = 8;
     for (int i = 0; i < 8; i++) { FIFO8 = (u8)i; FIFO32 = i < 4 ? 0xFF0000FF : 0x00FF00FF; }
+    static Glare g = {.shift = 1, .w = 40, .h = 30, .dark = 100, .bright = 180, .dark_by = .5f, .bright_by = .25f};
+    glare_filter_capture(&g);
     bp(0x52000000 | 1 << 14 | 1 << 11);
 }
 static volatile u32 connected, samples;
@@ -253,6 +268,10 @@ void guest_main(void)
     bp(0x48001234); bp(0x47001234); bp(0x45000002);
     while (!finished || !token) wait_for(6);
     say(token == 0x1234 ? "picture\n" : "wrong token\n");
+    say_num("greys ", greys);
+    say_num("buttons ", get_option_cfg__FUc(7) * 10u + option_cfg_eq_ck(0, 7, 0)); /* the Classic's shown, and it rumbles */
+    options[7] = 1;
+    say_num("buttons ", get_option_cfg__FUc(7) * 10u + option_cfg_eq_ck(0, 7, 0) + get_option_cfg__FUc(6));
     static u8 samples_[10][0x36] __attribute__((aligned(4)));
     u32 type = 0;
     WPADInit();
@@ -301,6 +320,15 @@ void guest_main(void)
     say_num("error ", *(u32 *)buf);
     IOS_Close(di);
 
+    s32 hid = IOS_Open("/dev/usb/hid", 0); /* it starts, and nothing is ever plugged in */
+    cb_result = 0;
+    m = off();
+    IOS_IoctlAsync(hid, 6, 0, 0, buf, 0x20, done, (void *)7);
+    wait_for(3);
+    set_msr(m);
+    say_num("hid ", cb_result);
+    IOS_Close(hid);
+
     s32 fs = IOS_Open("/dev/fs", 0);
     static u8 attr[80] __attribute__((aligned(32)));
     const char *name = "/tmp/save.bin";
@@ -311,6 +339,17 @@ void guest_main(void)
     say_num("wrote ", (u32)IOS_Write(f, "monster", 8)); IOS_Close(f);
     f = IOS_Open(name, 1);
     say_num("got ", (u32)IOS_Read(f, buf, 100)); say((char *)buf); say("\n"); IOS_Close(f);
+    static u8 names[128] __attribute__((aligned(32)));
+    const char *kept = "/title/kept";
+    for (int i = 0; name[i]; i++) names[i] = (u8)name[i];
+    for (int i = 0; kept[i]; i++) names[64 + i] = (u8)kept[i];
+    say_num("moved ", (u32)IOS_Ioctl(fs, 8, names, 128, 0, 0)); /* as a save is finished */
+    IOS_Ioctl(fs, 9, attr, 0x4C, 0, 0);     /* and saved again, over the last one */
+    f = IOS_Open(name, 3); IOS_Write(f, "hunter!", 8); IOS_Close(f);
+    say_num("again ", (u32)IOS_Ioctl(fs, 8, names, 128, 0, 0));
+    f = IOS_Open(kept, 1);
+    buf[0] = 0;
+    say_num("kept ", (u32)IOS_Read(f, buf, 100)); say((char *)buf); say("\n"); IOS_Close(f);
     say_num("none ", -(u32)IOS_Open("/tmp/none", 1));
     say_num("escape ", -(u32)IOS_Open("/../x", 1));
     say(retraces > 10 ? "retraces\n" : "too few retraces\n");

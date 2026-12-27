@@ -602,6 +602,67 @@ static void clear_rectangle(int x, int y, int w, int h) /* as a draw, so that on
     gpu_draw(&q);
 }
 
+/* Commands 0x70 to 0x73, which no game writes: runtime/game.c does. The frame buffer's top left corner becomes its own
+ * brightness, by the numbers of the game's glow. */
+static void glare(void)
+{
+    static GpuProgram *program;
+    static GpuTexture *from;
+    static int rows, failed;
+    static const uint16_t order[4] = {0, 1, 2, 2};
+    float vs[VC_TEXTURE + 3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}, {1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
+    float ps[PC_STAGE + 1][4] = {{0}};
+    GpuDraw q = {0};
+    int w = clampi((int)((float)((bp[0x73] & 0x3FF) + 1) * scale_x + .5f), 1, GPU_WIDTH), h = clampi((int)((float)((bp[0x73] >> 10 & 0x3FF) + 1) * scale_y + .5f), 1, GPU_ROWS);
+    if (!program && !failed) {
+        static GxSpirv p, v;
+        GxPixelKey pixel = {.stages = 1, .alpha_comp0 = 7, .alpha_comp1 = 7, .map_kind = {COPY_GLARE}};
+        GxVertexKey vertex = {0};                       /* the coordinate comes from the position */
+        GpuAttr attrs[15];
+        uint32_t n, stride = gx_vertex_layout(0, attrs, &n);
+        pixel.stage[0].color = 0x08FFF8;                /* the texture */
+        pixel.stage[0].alpha = 0x08FFC0;
+        pixel.stage[0].textured = 1;
+        pixel.stage[0].ras_swap = pixel.stage[0].tex_swap = 0xE4;
+        vertex.outputs = gx_pixel_reads(&pixel);
+        gx_pixel_shader(&pixel, &p);
+        gx_vertex_shader(&vertex, &v);
+        program = gpu_program(v.words, v.count, p.words, p.count, attrs, n, stride);
+        failed = !program;
+    }
+    if (from && rows < h) { gpu_texture_free(from); from = NULL; }
+    if (!from) { rows = (h + 31) & ~31; from = gpu_copy_texture((uint32_t)rows); }
+    if (!program || !from) return;
+    gpu_copy(from, 0, 0, (w + 7) & ~7, (h + 7) & ~7);
+    vs[VC_TEXTURE][0] = vs[VC_TEXTURE][3] = .5f;
+    vs[VC_TEXTURE + 1][1] = -.5f * GPU_ROWS / (float)rows;
+    vs[VC_TEXTURE + 1][3] = .5f * GPU_ROWS / (float)rows;
+    ps[PC_STAGE][0] = ps[PC_STAGE][1] = 1;
+    ps[PC_KONST][0] = (float)(bp[0x70] & 255);
+    ps[PC_KONST][1] = (float)(bp[0x70] >> 8 & 255);
+    ps[PC_KONST][2] = (float)(bp[0x71] & 0xFFFFFF) / 65536;
+    ps[PC_KONST][3] = (float)(bp[0x72] & 0xFFFFFF) / 65536;
+    ps[PC_KONST + 1][0] = 1.f / (float)(1u << (bp[0x70] >> 16 & 7));
+    q.program = program;
+    q.vs_const = vs[0]; q.vs_count = VC_TEXTURE + 3;
+    q.ps_const = ps[0]; q.ps_count = PC_STAGE + 1;
+    q.tex[0].texture = from;
+    q.tex_mask = 1;
+    q.z_func = 7;
+    q.color_write = q.alpha_write = 1;
+    q.viewport[2] = GPU_WIDTH; q.viewport[3] = GPU_ROWS; q.viewport[5] = 1;
+    q.scissor[2] = w; q.scissor[3] = h;
+    volatile uint32_t *v = gpu_room(11);
+    const float corners[9] = {-1, 1, 0, 3, 1, 0, -1, -3, 0};
+    uint32_t words[2];
+    for (int i = 0; i < 9; i++) v[i] = rt_u32(corners[i]);
+    memcpy(words, order, 8);
+    v[9] = words[0]; v[10] = words[1];
+    q.vertices = (const void *)v; q.vertex_bytes = 36;
+    q.indices = (const void *)(v + 9); q.index_count = 3;
+    gpu_draw(&q);
+}
+
 static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000; }
 
 static void copy(uint32_t trigger)
@@ -677,6 +738,7 @@ static void write_bp(uint32_t v)
     case 0x48: flush(); STORE(token_value, n & 0xFFFF); STORE(tokens, 1); return;
     case 0x52: copy(n); return;
     case 0x64: bp[r] = n; return;
+    case 0x73: flush(); bp[r] = n; glare(); return;
     case 0x66: changed(D_TEXTURE); gx_texture_changed(); return;
     case 0x65: {
         uint32_t addr = 0x80000000u | (bp[0x64] & 0xFFFFFF) << 5, to = (n & 0x3FF) << 9, size = (n >> 10 & 0x7FF) << 5;

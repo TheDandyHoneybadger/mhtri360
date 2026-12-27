@@ -66,7 +66,8 @@ typedef struct {
     } stage[16];
 } GxPixelKey;
 /* What reading such a texture gives, from the copy's red, green, blue and alpha */
-enum { COPY_NONE, COPY_RGBA, COPY_RGB, COPY_LUMA, COPY_LUMA_ALPHA, COPY_RED, COPY_ALPHA, COPY_GREEN, COPY_BLUE, COPY_RED_ALPHA, COPY_RED_GREEN, COPY_GREEN_BLUE };
+enum { COPY_NONE, COPY_RGBA, COPY_RGB, COPY_LUMA, COPY_LUMA_ALPHA, COPY_RED, COPY_ALPHA, COPY_GREEN, COPY_BLUE, COPY_RED_ALPHA, COPY_RED_GREEN, COPY_GREEN_BLUE,
+       COPY_GLARE /* the game's glow: see gx_fifo.c */ };
 
 enum { /* outputs of the vertex shader that the pixel shader reads, by location */
     OUT_COLOR0 = 1, OUT_COLOR1 = 2, OUT_COORD0 = 4, OUT_FOG = 1 << 10
