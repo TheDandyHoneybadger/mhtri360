@@ -278,6 +278,12 @@ void guest_main(void)
     LCDisable();
     say(on && same && !(hid2() & 0x10000000) ? "locked cache\n" : "no locked cache\n");
 
+    volatile u32 *wrong = (volatile u32 *)0x4C000074; /* a bad pointer and a bad function are told, and passed over */
+    *wrong = 1;
+    say_num("wrong ", *wrong + ((u32 (*)(u32))0x80000004)(5));
+    u32 null = *(volatile u32 *)(hid2() & 0x10000000);
+    (void)null;
+
     s32 di = IOS_Open("/dev/di", 0);
     u32 cmd[8] = {0x71000000, 0x20, 0, 0}, sum = 0;
     cmd[2] = *(u32 *)0x80000038 ? ((u32 *)*(u32 *)0x80000038)[3 * 2 + 1] : 0; /* the file at entry 2 */

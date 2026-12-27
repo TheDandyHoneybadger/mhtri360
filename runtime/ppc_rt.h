@@ -40,6 +40,8 @@ int rt_load_image(const char *path);
 void rt_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
 void rt_call(Ctx *c, uint32_t addr);
 _Noreturn void rt_fault(Ctx *c, const char *what, uint32_t addr);
+void rt_wrong_call(Ctx *c, uint32_t addr);  /* logs it, and answers 0 */
+extern Ctx *rt_running;
 _Noreturn void rt_unimplemented(Ctx *c, uint32_t pc, uint32_t word);
 void rt_syscall(Ctx *c);
 uint32_t rt_mfspr(Ctx *c, int n);
@@ -70,13 +72,21 @@ static inline uint64_t rt_swap64(uint64_t v) { return __builtin_bswap64(v); }
 #else
 #define RT_BE(n, v) rt_swap##n(v)
 #endif
+/* The game never means an address under 0x80000000: it is a null pointer's, which would stop a Wii. Not checked on the
+ * console, where every access counts. */
+void rt_wrong_access(uint32_t addr, int write);
+#ifdef MHTRI360_XENON
+#define RT_CHECK(a, write) ((void)0)
+#else
+#define RT_CHECK(a, write) do { if (__builtin_expect(!((a) >> 31), 0)) rt_wrong_access(a, write); } while (0)
+#endif
 #define RT_ACCESS(n) \
     static inline uint##n##_t rt_r##n(uint32_t a) { \
         if (__builtin_expect(!rt_is_ram(a), 0)) return (uint##n##_t)rt_io_read(a, n / 8); \
-        uint##n##_t v; memcpy(&v, rt_ptr(a), sizeof v); return RT_BE(n, v); } \
+        RT_CHECK(a, 0); uint##n##_t v; memcpy(&v, rt_ptr(a), sizeof v); return RT_BE(n, v); } \
     static inline void rt_w##n(uint32_t a, uint##n##_t v) { \
         if (__builtin_expect(!rt_is_ram(a), 0)) { rt_io_write(a, v, n / 8); return; } \
-        v = RT_BE(n, v); memcpy(rt_ptr(a), &v, sizeof v); }
+        RT_CHECK(a, 1); v = RT_BE(n, v); memcpy(rt_ptr(a), &v, sizeof v); }
 static inline uint8_t rt_swap8(uint8_t v) { return v; }
 RT_ACCESS(8) RT_ACCESS(16) RT_ACCESS(32) RT_ACCESS(64)
 

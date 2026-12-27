@@ -152,8 +152,8 @@ static int bank_of(uint32_t addr, int write)
     uint32_t top = addr >> 16;
     int bank = top == 0xCC00 ? 0 : top == 0xCD00 || top == 0xCD80 ? 1 : -1;
     if (bank < 0) {
-        rt_log("[fault] %s at %08X, which is neither memory nor a known register\n", write ? "write" : "read", addr);
-        exit(71);
+        rt_wrong_access(addr, write);
+        return -1;
     }
     uint32_t w = (addr & 0xFFFF) >> 2;
     if (!(seen[bank][w >> 3] & (1 << (w & 7)))) {
@@ -173,6 +173,7 @@ uint64_t rt_io_read(uint32_t addr, int size)
     }
     if (addr >> 24 == 0xC8) return 0; /* the frame buffer's pixels, which stay on the GPU: black */
     int bank = bank_of(addr, 0);
+    if (bank < 0) return 0;
     uint32_t off = addr & 0xFFFF;
     if (size == 8) return (uint64_t)get(bank, off, 4) << 32 | get(bank, off + 4, 4);
     if (!bank && off == 0x202C) { /* the line being drawn */
@@ -207,6 +208,7 @@ void rt_io_write(uint32_t addr, uint64_t v, int size)
     }
     if (addr >> 24 == 0xC8) return;
     int bank = bank_of(addr, 1);
+    if (bank < 0) return;
     uint32_t off = addr & 0xFFFF;
     if (!bank && off == 0x5000) {
         mail_hi = (uint32_t)(size == 4 ? v >> 16 : v);

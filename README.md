@@ -75,6 +75,8 @@ python3 tests/run_tests.py
 - Som: a biblioteca AX do jogo manda ao DSP uma lista de comandos a cada 3 ms. `runtime/ax_mix.c` a executa em outro
   núcleo, e `rt_audio.c` leva o resultado às caixas de som. O jogo só recebe o aviso do DSP quando a lista termina.
 - O controle entra no lugar da biblioteca do Wii Remote (`runtime/rt_pad.c`).
+- Vídeos: `runtime/thp.c` decodifica os quadros THP com vetores, no lugar do decodificador do SDK.
+- Acesso a endereço inválido vai para o log (`[wrong]`, com as chamadas até ali) e o jogo segue.
 - Instrução sem tradução para com uma mensagem. O primeiro uso de cada registrador de hardware vai para o log.
 
 O console é acessado pelo [xsdk](https://github.com/xenosworks/xsdk). O port de NSMBW

@@ -5,9 +5,11 @@
 3. a program built for the guest, packed as a DOL, recompiled, and compared with the same source built natively;
 4. a module that is loaded at two addresses, against the same source built natively;
 5. the system layer, with a guest program that has a scheduler of its own;
-6. the graphics: command streams through the renderer, on this PC's OpenGL, against integer arithmetic.
+6. the graphics: command streams through the renderer, on this PC's OpenGL, against integer arithmetic;
+7. the sound mixer, against a hash of what the one it was ported from gave;
+8. the movies' decoder, against the inverse DCT's definition.
 
-With an argument, one part only: cpu, code, system or graphics.
+With an argument, one part only: cpu, code, system, graphics, sound or movie.
 """
 from __future__ import annotations
 
@@ -364,6 +366,7 @@ pad 0
 kind 2
 samples
 locked cache
+wrong 0
 read 1
 arg 42
 sum {sum}
@@ -436,8 +439,8 @@ def test_system(d: Path, rng: random.Random) -> None:
         sound = disc / "som.wav"
         if host == "x86" and (not sound.exists() or max(sound.read_bytes()[45:4000:2]) != 75):  # the triangle's top, 19200
             raise SystemExit("the guest's sound didn't reach som.wav")
-        got = "".join(x + "\n" for x in out.splitlines() if not x.startswith("["))
-        if got != want:
+        got = "".join(x + "\n" for x in out.splitlines() if not x.startswith(("[", "    ")))
+        if got != want or "[wrong] a write at 4C000074" not in out:
             raise SystemExit(f"system on {host} differs; the log:\n{out}\nwanted:\n{want}")
         print(f"system ({host}): threads, sleep, retraces, disc and NAND, DSP, pad")
 
@@ -473,6 +476,96 @@ def test_sound(d: Path) -> None:
         print(f"sound ({host}): {got}, as the mixer it was ported from")
 
 
+def make_movie_frame(rng: random.Random, w: int, h: int, restart: int) -> tuple[bytes, list[bytes]]:
+    """A THP picture of random coefficients, and its three planes by the inverse DCT's definition"""
+    zigzag = sorted(range(64), key=lambda i: (i // 8 + i % 8, i // 8 if (i // 8 + i % 8) % 2 else i % 8))
+    quant = [[rng.randrange(1, 12) for _ in range(64)] for _ in range(2)]
+    # Codes from 2 to 16 bits: one of each length, then what is left at 16 (all ones stays free)
+    sizes = [r << 4 | s for r in range(16) for s in range(1, 9)] + [0x00, 0xF0]
+    rng.shuffle(sizes)
+    counts = [0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, len(sizes) - 7]
+    dc_counts, dc_symbols = [0, 1, 5, 1, 1, 1] + [0] * 10, list(range(9))
+
+    def codes(counts: list[int], symbols: list[int]) -> dict[int, str]:
+        out, code, n = {}, 0, 0
+        for length, k in enumerate(counts, 1):
+            for _ in range(k):
+                out[symbols[n]] = f"{code:0{length}b}"
+                code, n = code + 1, n + 1
+            code <<= 1
+        return out
+
+    ac, dc = codes(counts, sizes), codes(dc_counts, dc_symbols)
+
+    def number(v: int) -> tuple[int, str]:
+        n = abs(v).bit_length()
+        return n, f"{v if v > 0 else v + (1 << n) - 1:0{n}b}" if n else ""
+
+    cos = [[math.cos((2 * x + 1) * u * math.pi / 16) * (math.sqrt(.125) if not u else .5) for u in range(8)] for x in range(8)]
+    planes = [bytearray(w * h), bytearray(w * h // 4), bytearray(w * h // 4)]
+    bits, last, mcus = "", [0, 0, 0], 0
+    for my in range(0, h, 16):
+        for mx in range(0, w, 16):
+            for b in range(6):
+                c = max(0, b - 3)
+                block = [0] * 64
+                block[0] = max(-250, min(250, last[c] + rng.randrange(-200, 201) // (1 + 9 * rng.randrange(2))))
+                n, extra = number(block[0] - last[c])
+                last[c] = block[0]
+                bits += dc[n] + extra
+                run = 0
+                for k in range(1, 64) if rng.randrange(4) else ():
+                    v = rng.randrange(-20, 21) if rng.randrange(12) == 0 else 0
+                    if not v:
+                        run += 1
+                        continue
+                    while run > 15:
+                        bits, run = bits + ac[0xF0], run - 16
+                    n, extra = number(v)
+                    bits += ac[run << 4 | n] + extra
+                    block[zigzag[k]], run = v, 0
+                if not block[63]:
+                    bits += ac[0]
+                f = [block[i] * quant[c > 0][i] for i in range(64)]
+                rows = [[sum(f[v * 8 + u] * cos[x][u] for u in range(8)) for x in range(8)] for v in range(8)]
+                left, top, wide = (mx + b % 2 * 8, my + b // 2 * 8, w) if b < 4 else (mx // 2, my // 2, w // 2)
+                for y in range(8):
+                    for x in range(8):
+                        p = sum(rows[v][x] * cos[y][v] for v in range(8)) + 128
+                        planes[c][(top + y) * wide + left + x] = int(max(0, min(255, p)))
+            mcus += 1
+            if restart and mcus % restart == 0:
+                bits, last = bits + "0" * (-len(bits) % 8), [0, 0, 0]
+    bits += "0" * (-len(bits) % 8)
+
+    def segment(marker: int, body: list[int]) -> bytes:
+        return bytes([0xFF, marker]) + struct.pack(">H", len(body) + 2) + bytes(body)
+
+    head = b"\xff\xd8" + segment(0xDB, [0] + [quant[0][i] for i in zigzag] + [1] + [quant[1][i] for i in zigzag])
+    head += segment(0xC0, [8, h >> 8, h & 255, w >> 8, w & 255, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1])
+    head += segment(0xC4, [0, *dc_counts, *dc_symbols]) + segment(0xC4, [0x10, *counts, *sizes])
+    head += segment(0xC4, [1, *dc_counts, *dc_symbols, 0x11, *counts, *sizes])
+    if restart:
+        head += segment(0xDD, [0, restart])
+    return head + segment(0xDA, [3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0]) + int(bits, 2).to_bytes(len(bits) // 8, "big"), [bytes(p) for p in planes]
+
+
+def test_movie(d: Path, rng: random.Random) -> None:
+    hosts = {"x86": HOSTS["x86"], "ppc": ([PPC + "gcc", "-static", "-ffp-contract=off", "-mcpu=7400", "-maltivec"], QEMU)}
+    for host, (cc, _) in hosts.items():
+        run(*cc, "-std=gnu17", *WARN, "-Wno-psabi", "-DTHP_ALONE", "-o", d / f"thp_{host}", ROOT / "tests/thp_test.c", ROOT / "runtime/thp.c")
+    for w, h, restart in ((96, 64, 0), (64, 48, 3), (16, 16, 1), (640, 32, 0)):
+        frame, planes = make_movie_frame(rng, w, h, restart)
+        (d / "frame.thp").write_bytes(frame)
+        want = b"".join(planes)
+        for host, (_, emu) in hosts.items():
+            got = subprocess.run([*map(str, emu), str(d / f"thp_{host}"), str(d / "frame.thp"), str(w), str(h)], capture_output=True)
+            worst = max((abs(a - b) for a, b in zip(got.stdout, want)), default=99)
+            if got.returncode or len(got.stdout) != len(want) or worst > 1:
+                raise SystemExit(f"movie on {host}, {w}x{h}: exit {got.returncode}, {len(got.stdout)} bytes, {worst} off; {got.stdout[:40]!r}")
+    print("movie: 4 pictures the same as the inverse DCT's definition, to one level, on both hosts")
+
+
 def main() -> None:
     only = sys.argv[1] if len(sys.argv) > 1 else ""
     rng = random.Random(1)
@@ -486,6 +579,8 @@ def main() -> None:
             test_module(d)
         if only in ("", "system"):
             test_system(d, rng)
+        if only in ("", "movie"):
+            test_movie(d, rng)
         if only in ("", "sound"):
             test_sound(d)
         if only in ("", "graphics"):

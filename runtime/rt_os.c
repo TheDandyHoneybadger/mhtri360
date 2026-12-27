@@ -102,6 +102,7 @@ static void switch_to(Thread *t)
 {
     Thread *from = current;
     current = t;
+    rt_running = &t->c;
     if (from->ending) {
         unlink_thread(from);
         sem_post(&t->wake);
@@ -328,6 +329,7 @@ int rt_boot(const char *dir, unsigned seconds)
     gx_start();
     rt_log("[boot] %u functions, entry %08X\n", (unsigned)rt_func_count, rt_entry);
     current = new_thread(0);
+    rt_running = &current->c;
     pthread_attr_init(&a);
     pthread_attr_setstacksize(&a, 4 * HOST_STACK);
     if (pthread_create(&id, &a, first_thread, current)) return 1;

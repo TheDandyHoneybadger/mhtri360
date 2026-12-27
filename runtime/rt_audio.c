@@ -81,7 +81,7 @@ void audio_mix(uint32_t from, uint32_t words)
     from &= 0x3FFFFFFF;
     list_words = words < MAX_LIST ? words : MAX_LIST;
     if (!rt_range(from, list_words * 2)) { rt_log("[sound] a list at %08X, outside memory\n", (unsigned)from); return; }
-    for (uint32_t i = 0; i < list_words; i++) list[i] = rt_r16(from + i * 2);
+    for (uint32_t i = 0; i < list_words; i++) list[i] = rt_r16(0x80000000u + from + i * 2);
     if (threaded < 0) { mix_now(); return; }
     pthread_mutex_lock(&lock);
     busy = 1;

@@ -21,7 +21,10 @@ void rt_log(const char *format, ...)
 
 int rt_init(void)
 {
-    if (!rt_mem) rt_mem = calloc(1, RT_MEM_SIZE);
+    if (!rt_mem) { /* vectors, and the GPU's tiles, want its alignment to be the guest's */
+        uint8_t *m = calloc(1, RT_MEM_SIZE + 128);
+        if (m) rt_mem = m + (-(uintptr_t)m & 127);
+    }
     return rt_mem != NULL;
 }
 
@@ -70,7 +73,7 @@ void rt_call(Ctx *c, uint32_t addr)
     if (__builtin_expect(recent[k].addr != addr || !addr, 0)) {
         uint32_t base;
         const RtFunc *f = find(addr, &base);
-        if (!f || f->addr + base != addr) rt_fault(c, "call to an address without a function", addr);
+        if (!f || f->addr + base != addr) { rt_wrong_call(c, addr); return; }
         recent[k].addr = addr;
         recent[k].fn = f->fn;
     }
@@ -121,6 +124,39 @@ void rt_backtrace(uint32_t sp) /* each frame starts with the caller's r1, whose 
     }
 }
 
+Ctx *rt_running; /* the guest thread that has the CPU */
+
+/* What the game does wrong, or what this port gets wrong for it: told once for each place, up to a point. The game goes
+ * on, with 0 for what it reads: that shows more than stopping would, and often enough nothing depends on it. */
+static int tell(const char *what, uint32_t addr)
+{
+    enum { PLACES = 40 };
+    static uint32_t from[PLACES];
+    static int places, inside;
+    Ctx *c = rt_running;
+    if (!c || inside) return 0;
+    for (int i = 0; i < places; i++)
+        if (from[i] == c->lr) return 0;
+    if (places == PLACES) return 0;
+    from[places++] = c->lr;
+    inside = 1; /* the trace reads memory too */
+    rt_log("[wrong] %s %08X; the game goes on. Last call: %s\n", what, addr, rt_name(c->lr));
+    for (int i = 0; i < 32; i += 8)
+        rt_log("    r%-2d %08X %08X %08X %08X %08X %08X %08X %08X\n", i, c->r[i], c->r[i + 1], c->r[i + 2], c->r[i + 3], c->r[i + 4], c->r[i + 5], c->r[i + 6], c->r[i + 7]);
+    rt_backtrace(c->r[1]);
+    inside = 0;
+    return 1;
+}
+void rt_wrong_access(uint32_t addr, int write) { tell(write ? "a write at" : "a read at", addr); }
+
+void rt_wrong_call(Ctx *c, uint32_t addr)
+{
+    static unsigned times;
+    if (!rt_running || ++times > 100000) rt_fault(c, "call to an address without a function", addr);
+    tell("a call to", addr);
+    c->r[3] = 0;
+}
+
 void rt_fault(Ctx *c, const char *what, uint32_t addr)
 {
     rt_log("[fault] %s: %08X (lr %08X, r1 %08X, r3 %08X)\n", what, addr, c->lr, c->r[1], c->r[3]);
@@ -136,7 +172,19 @@ void rt_unimplemented(Ctx *c, uint32_t pc, uint32_t word)
 }
 
 void rt_syscall(Ctx *c) { (void)c; } /* the SDK's `sc` only orders memory */
-static int scale_exp(int s) { return s >= 32 ? s - 64 : s; }
+/* Two to the power of a GQR's scale, which is a signed number of six bits, and one over it */
+static const double scale_up[64] = {
+    0x1p0, 0x1p1, 0x1p2, 0x1p3, 0x1p4, 0x1p5, 0x1p6, 0x1p7, 0x1p8, 0x1p9, 0x1p10, 0x1p11, 0x1p12, 0x1p13, 0x1p14,
+    0x1p15, 0x1p16, 0x1p17, 0x1p18, 0x1p19, 0x1p20, 0x1p21, 0x1p22, 0x1p23, 0x1p24, 0x1p25, 0x1p26, 0x1p27, 0x1p28,
+    0x1p29, 0x1p30, 0x1p31, 0x1p-32, 0x1p-31, 0x1p-30, 0x1p-29, 0x1p-28, 0x1p-27, 0x1p-26, 0x1p-25, 0x1p-24,
+    0x1p-23, 0x1p-22, 0x1p-21, 0x1p-20, 0x1p-19, 0x1p-18, 0x1p-17, 0x1p-16, 0x1p-15, 0x1p-14, 0x1p-13, 0x1p-12,
+    0x1p-11, 0x1p-10, 0x1p-9, 0x1p-8, 0x1p-7, 0x1p-6, 0x1p-5, 0x1p-4, 0x1p-3, 0x1p-2, 0x1p-1};
+static const double scale_down[64] = {
+    0x1p0, 0x1p-1, 0x1p-2, 0x1p-3, 0x1p-4, 0x1p-5, 0x1p-6, 0x1p-7, 0x1p-8, 0x1p-9, 0x1p-10, 0x1p-11, 0x1p-12,
+    0x1p-13, 0x1p-14, 0x1p-15, 0x1p-16, 0x1p-17, 0x1p-18, 0x1p-19, 0x1p-20, 0x1p-21, 0x1p-22, 0x1p-23, 0x1p-24,
+    0x1p-25, 0x1p-26, 0x1p-27, 0x1p-28, 0x1p-29, 0x1p-30, 0x1p-31, 0x1p32, 0x1p31, 0x1p30, 0x1p29, 0x1p28, 0x1p27,
+    0x1p26, 0x1p25, 0x1p24, 0x1p23, 0x1p22, 0x1p21, 0x1p20, 0x1p19, 0x1p18, 0x1p17, 0x1p16, 0x1p15, 0x1p14, 0x1p13,
+    0x1p12, 0x1p11, 0x1p10, 0x1p9, 0x1p8, 0x1p7, 0x1p6, 0x1p5, 0x1p4, 0x1p3, 0x1p2, 0x1p1};
 
 double rt_dequantize(uint32_t ea, int type, int scale)
 {
@@ -148,14 +196,14 @@ double rt_dequantize(uint32_t ea, int type, int scale)
     case 7: v = (int16_t)rt_r16(ea); break;
     default: return rt_f32(rt_r32(ea));
     }
-    return ldexp(v, -scale_exp(scale));
+    return v * scale_down[scale & 63];
 }
 
 void rt_quantize(uint32_t ea, double v, int type, int scale)
 {
     static const double lo[4] = {0, 0, -128, -32768}, hi[4] = {255, 65535, 127, 32767};
     if (!(type & 4)) { rt_w32(ea, rt_u32(v)); return; }
-    double q = ldexp(v, scale_exp(scale));
+    double q = v * scale_up[scale & 63];
     int k = type & 3;
     q = q > lo[k] ? q : lo[k];
     q = q < hi[k] ? q : hi[k];
