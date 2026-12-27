@@ -1,4 +1,4 @@
-# Functions of the Wii SDK that the host implements (runtime/rt_os.c, rt_ios.c). Everything else of the SDK, its
+# Functions of the Wii SDK that the host implements (runtime/rt_os.c, rt_ios.c, rt_pad.c). Everything else of the SDK, its
 # scheduler, mutexes, message queues, alarms, DVD queue and NAND library included, is the game's own code, recompiled.
 
 # contexts: each guest thread is a host thread, and one runs at a time
@@ -67,6 +67,52 @@ IOS_IoctlAsync
 IOS_Ioctlv
 IOS_IoctlvAsync
 IOS_IoctlvReboot
+
+# the Wii Remote layer: an Xbox 360 pad as a Classic Controller (runtime/rt_pad.c)
+WPADInit
+WPADGetStatus
+WPADProbe
+WPADSetConnectCallback
+WPADSetExtensionCallback
+WPADSetSamplingCallback
+WPADGetDataFormat
+WPADSetDataFormat
+WPADSetAutoSamplingBuf
+WPADGetLatestIndexInBuf
+wpadCopyCurrentSample
+WPADGetInfoAsync
+WPADControlMotor
+WPADEnableMotor
+WPADIsMotorEnabled
+WPADControlLed
+WPADSaveConfig
+WPADIsSpeakerEnabled
+WPADControlSpeaker
+WPADGetSpeakerVolume
+WPADSetSpeakerVolume
+WPADCanSendStreamData
+WPADSendStreamData
+WPADGetRadioSensitivity
+WPADGetSensorBarPosition
+WPADGetDpdSensitivity
+WPADIsDpdEnabled
+WPADGetDpdFormat
+WPADControlDpd
+WPADGetAccGravityUnit
+wpadSendWbcCommand
+WPADReadGameData
+WPADWriteGameData
+WPADRegisterAllocator
+WPADSetAutoSleepTime
+WPADDisconnect
+WPADSetCallbackByKPAD
+WPADSetSyncDeviceCallback
+WPADSetSimpleSyncCallback
+WPADSetClearDeviceCallback
+WPADStartSyncDevice
+WPADStartFastSimpleSync
+WPADStopSimpleSync
+WPADStartClearDevice
 
 # the game's functions that the host calls
 @OSDisableScheduler

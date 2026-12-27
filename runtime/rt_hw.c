@@ -1,6 +1,6 @@
 /* Time and hardware registers.
  * Registers are plain storage, apart from the few that code waits on. The first use of each is in the log. */
-#include "rt_sys.h"
+#include "gx.h"
 #include <stdlib.h>
 #include <time.h>
 
@@ -12,8 +12,7 @@ static uint8_t regs[2][0x10000];      /* 0xCC000000 and 0xCD000000 (or its mirro
 static uint8_t seen[2][0x10000 / 32];
 static uint32_t sprs[1024];
 static uint64_t dec_at = ~0ull, next_retrace;
-static int pe_pending;
-static uint8_t fifo_last;
+static uint16_t pe_token;
 uint32_t rt_retraces;
 
 uint64_t rt_time_base(void) /* ticks since 2000: the game's clock gives the real date */
@@ -81,7 +80,7 @@ int rt_vi_due(void)
     return any;
 }
 
-int rt_pe_due(void) { int p = pe_pending; pe_pending = 0; return p; }
+int rt_token_due(void) { return gx_token(&pe_token); }
 
 /* ---- audio: the DSP and the output's DMA ----
  * The DSP answers the SDK's task protocol and takes the mixer's command lists, but mixes nothing yet: silence, at the
@@ -167,6 +166,7 @@ uint64_t rt_io_read(uint32_t addr, int size)
         while (size--) v = v << 8 | *p++;
         return v;
     }
+    if (addr >> 24 == 0xC8) return 0; /* the frame buffer's pixels, which stay on the GPU: black */
     int bank = bank_of(addr, 0);
     uint32_t off = addr & 0xFFFF;
     if (size == 8) return (uint64_t)get(bank, off, 4) << 32 | get(bank, off + 4, 4);
@@ -186,26 +186,23 @@ uint64_t rt_io_read(uint32_t addr, int size)
         if (dsp_ready()) return mails[mail_head++ % MAILS].mail & 0xFFFF;
         return dsp_running ? 0 : 0xFEED;
     }
+    if (!bank && off == 0x0000 && size == 2) return get(bank, off, 2) | 0x0C; /* the command processor is idle, its FIFO read */
+    if (!bank && off == 0x100E && size == 2) return pe_token;
     if (bank && off == 0x6C08) return (uint32_t)(rt_time_base() * 48000 / TB_HZ); /* audio samples played */
     return get(bank, off, size);
 }
 
 void rt_io_write(uint32_t addr, uint64_t v, int size)
 {
+    if (addr - 0xCC008000u < 0x20) { gx_write(v, size); return; } /* the graphics FIFO */
     uint8_t *p = cache_ptr(addr, size);
     if (p) {
         while (size--) { p[size] = (uint8_t)v; v >>= 8; }
         return;
     }
+    if (addr >> 24 == 0xC8) return;
     int bank = bank_of(addr, 1);
     uint32_t off = addr & 0xFFFF;
-    if (!bank && off == 0x8000) {
-        /* The graphics FIFO. Until there is a GPU, only the end of the frame is noticed (BP register 0x45, bit 1),
-         * so that a wait for it ends. */
-        if (size == 4 && fifo_last == 0x61 && (v & 0xFF000002u) == 0x45000002u) pe_pending = 1;
-        fifo_last = size == 1 ? (uint8_t)v : 0;
-        return;
-    }
     if (!bank && off == 0x5000) {
         mail_hi = (uint32_t)(size == 4 ? v >> 16 : v);
         if (size == 4) dsp_receive((uint32_t)v);

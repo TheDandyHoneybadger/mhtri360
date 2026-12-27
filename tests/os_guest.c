@@ -30,6 +30,14 @@ IOS(IOS_Write, s32 fd, const void *p, u32 n)
 IOS(IOS_Ioctl, s32 fd, s32 cmd, void *in, u32 inlen, void *out, u32 outlen)
 IOS(IOS_IoctlAsync, s32 fd, s32 cmd, void *in, u32 inlen, void *out, u32 outlen, void *cb, void *arg)
 
+STUB void WPADInit(void) { __asm__ volatile("" : : : "memory"); }
+IOS(WPADProbe, s32 chan, u32 *type)
+IOS(WPADSetConnectCallback, s32 chan, void (*cb)(s32, s32))
+IOS(WPADSetSamplingCallback, s32 chan, void (*cb)(s32))
+IOS(WPADSetDataFormat, s32 chan, u32 format)
+STUB void WPADSetAutoSamplingBuf(s32 chan, void *b, u32 n) { __asm__ volatile("" : : "r"(chan), "r"(b), "r"(n) : "memory"); }
+IOS(WPADGetLatestIndexInBuf, s32 chan)
+
 static void say(const char *s) { u32 n = 0; while (s[n]) n++; __write_console(1, s, &n, 0); }
 static void say_num(const char *s, u32 v)
 {
@@ -113,9 +121,37 @@ static void dsp(u32 n, u32 ctx)
 }
 static void audio(u32 n, u32 ctx) { (void)n; (void)ctx; DSP(0xA) = (u16)((DSP(0xA) & ~0xA0) | 8); buffers++; wake(5); }
 static void send(u32 m) { DSP(0) = (u16)(m >> 16); DSP(2) = (u16)m; while (DSP(0) & 0x8000) {} }
+#define FIFO8 (*(volatile u8 *)0xCC008000)
+#define FIFO16 (*(volatile u16 *)0xCC008000)
+#define FIFO32 (*(volatile u32 *)0xCC008000)
+#define FIFOF (*(volatile float *)0xCC008000)
+static volatile u32 finished, token;
+static void graphics(u32 n, u32 ctx) { (void)ctx; if (n == 18) token = *(volatile u16 *)0xCC00100E; else finished++; wake(6); }
+static void bp(u32 v) { FIFO8 = 0x61; FIFO32 = v; }
+static void cp(u8 r, u32 v) { FIFO8 = 8; FIFO8 = r; FIFO32 = v; }
+static void xf(u16 r, u32 v) { FIFO8 = 0x10; FIFO16 = 0; FIFO16 = r; FIFO32 = v; }
+static void xff(u16 r, float v) { union { float f; u32 u; } x; x.f = v; xf(r, x.u); }
+static void picture(void) /* the left half red, the right half green, by indexed 16-bit positions */
+{
+    static const u32 regs[] = {0x00000010, 0x4000000E, 0x41000018, 0x43000001, 0xF33F0000, 0x28000000, 0xC008FFFA, 0xC108FFD0, 0x5902ACAB, 0xF6000004, 0xF700000E, 0x49000000, 0x4A000000 | 455 << 10 | 639};
+    static short corners[8][2] __attribute__((aligned(32))) = {{0, 0}, {320, 0}, {320, 456}, {0, 456}, {320, 0}, {640, 0}, {640, 456}, {320, 456}};
+    for (u32 i = 0; i < sizeof regs / 4; i++) bp(regs[i]);
+    bp(0x20000000 | 342 << 12 | 342); bp(0x21000000 | (342 + 639) << 12 | (342 + 455));
+    for (int i = 0; i < 12; i++) xff((u16)i, i % 5 == 0);
+    xff(0x101A, 320); xff(0x101B, -228); xff(0x101C, 16777215); xff(0x101D, 662); xff(0x101E, 570); xff(0x101F, 16777215);
+    xff(0x1020, 2.f / 640); xff(0x1021, -1); xff(0x1022, -2.f / 456); xff(0x1023, 1); xff(0x1024, -.01f); xff(0x1025, -.5f); xf(0x1026, 1);
+    xf(0x1018, 0); xf(0x1009, 1); xf(0x100E, 0x401); xf(0x1010, 0x401);
+    cp(0x50, 2 << 9 | 1 << 13); cp(0x60, 0); cp(0x70, 3 << 1 | 1 << 13 | 5 << 14); cp(0xA0, (u32)corners & 0x3FFFFFFF); cp(0xB0, 4);
+    FIFO8 = 0x80; FIFO16 = 8;
+    for (int i = 0; i < 8; i++) { FIFO8 = (u8)i; FIFO32 = i < 4 ? 0xFF0000FF : 0x00FF00FF; }
+    bp(0x52000000 | 1 << 14 | 1 << 11);
+}
+static volatile u32 connected, samples;
+static void connect_cb(s32 chan, s32 r) { if (!chan && !r) connected = 1; wake(7); }
+static void sampling_cb(s32 chan) { (void)chan; samples++; wake(8); }
 STUB u32 __OSGetInterruptHandler(u32 n)
 {
-    return n == 24 ? (u32)retrace : n == 7 ? (u32)dsp : n == 5 ? (u32)audio : 0;
+    return n == 24 ? (u32)retrace : n == 7 ? (u32)dsp : n == 5 ? (u32)audio : n == 18 || n == 19 ? (u32)graphics : 0;
 }
 STUB void DecrementerExceptionCallback(u32 e, Context *ctx)
 {
@@ -182,6 +218,26 @@ void guest_main(void)
     DSP(0x36) = 0;
     ms = (u32)((now() - t) / 60750);
     say(ms >= 55 && ms < 200 ? "audio\n" : "audio out of step\n");
+    set_msr(k);
+
+    k = off();
+    *(volatile u16 *)0xCC00100A = 3;
+    picture();
+    bp(0x48001234); bp(0x47001234); bp(0x45000002);
+    while (!finished || !token) wait_for(6);
+    say(token == 0x1234 ? "picture\n" : "wrong token\n");
+    static u8 samples_[10][0x36] __attribute__((aligned(4)));
+    u32 type = 0;
+    WPADInit();
+    WPADSetConnectCallback(0, connect_cb);
+    WPADSetSamplingCallback(0, sampling_cb);
+    say_num("no pad ", -(u32)WPADProbe(0, &type));
+    while (!connected) wait_for(7);
+    say_num("pad ", (u32)WPADProbe(0, &type)); say_num("kind ", type);
+    WPADSetDataFormat(0, 8);
+    WPADSetAutoSamplingBuf(0, samples_, 10);
+    for (u32 n = samples; samples < n + 25;) wait_for(8);
+    say(samples_[WPADGetLatestIndexInBuf(0)][0x28] == 2 && samples_[9][0x28] == 2 && !samples_[9][0x29] ? "samples\n" : "no samples\n");
     set_msr(k);
 
     s32 di = IOS_Open("/dev/di", 0);

@@ -1,0 +1,320 @@
+/* The console's GPU, through xsdk. The target is in eDRAM; the picture and the game's copies of its frame buffer are
+ * resolves from it. Shaders are compiled here, on the console, as the game first needs them. */
+#include "gx.h"
+#include <stdlib.h>
+#include <xsdk/gpu.h>
+#include <xsdk/present.h>
+#include <xsdk/shader.h>
+#include <xsdk/texture.h>
+#include <xsdk/xsc.h>
+
+struct GpuTexture { XsdkTexture t; uint32_t page, pages, serial; }; /* serial: a pointer may come back for another texture */
+static uint32_t serials;
+struct GpuProgram {
+    XsdkShader vs, ps;
+    int8_t slot[8];                          /* a texture map's fetch constant */
+    float (*literals[2])[4];
+    uint16_t *literal_regs[2];
+    uint32_t literal_count[2], stride;
+};
+
+/* ---- memory ----
+ * Textures are in 4 KB pages of one pool: xsdk's own allocations come in 64 KB ones, and most textures are small. */
+enum { POOL_PAGES = 18432, PENDING = 4096, BLOCKS = 6, BLOCK_BYTES = 4 << 20 };
+static volatile uint32_t *pool, *ring;
+static uint8_t taken[POOL_PAGES];
+static uint32_t next_page, pool_pages = POOL_PAGES;
+static struct { uint32_t page, pages, fence; } pending[PENDING];
+static uint32_t pending_head, pending_tail, unfenced;   /* those from unfenced on wait for the next fence */
+static uint32_t block, block_at, block_fence[BLOCKS];
+static int fresh = 1;                                   /* after a resolve every state is to be set again */
+
+static void release_done(int wait)
+{
+    while (pending_head != unfenced) {
+        uint32_t i = pending_head % PENDING;
+        if (!xsdk_gpu_fence_done(pending[i].fence)) {
+            if (!wait) return;
+            (void)xsdk_gpu_wait(pending[i].fence, 1000);
+            wait = 0;
+        }
+        memset(taken + pending[i].page, 0, pending[i].pages);
+        pending_head++;
+    }
+}
+static uint32_t mark(void) /* a fence, which what was freed so far waits for */
+{
+    uint32_t f = xsdk_gpu_fence();
+    for (; unfenced != pending_tail; unfenced++) pending[unfenced % PENDING].fence = f;
+    return f;
+}
+
+static int find_pages(uint32_t n, uint32_t *at)
+{
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t from = pass ? 0 : next_page, run = 0;
+        for (uint32_t i = from; i < pool_pages; i++) {
+            run = taken[i] ? 0 : run + 1;
+            if (run == n) { *at = i + 1 - n; next_page = i + 1 < pool_pages ? i + 1 : 0; return 1; }
+        }
+    }
+    return 0;
+}
+
+int gpu_init(void)
+{
+    uint32_t w = 0, h = 0;
+    NTSTATUS s = xsdk_gpu_open();
+    if (s < 0) { rt_log("[gpu] can't open the GPU: %08X\n", (unsigned)s); return 0; }
+    xsdk_gpu_set_wait_spin(200);
+    s = xsdk_present_open(XSDK_DISPLAY_720P, 3, 1, &w, &h);
+    if (s < 0) { rt_log("[gpu] can't open the display: %08X\n", (unsigned)s); return 0; }
+    ring = xsdk_gpu_alloc(BLOCKS * (uint32_t)BLOCK_BYTES);
+    while (!(pool = xsdk_gpu_alloc(pool_pages * 4096u)) && pool_pages > 4096) pool_pages -= 2048; /* it has to be in one piece */
+    if (!pool || !ring) { rt_log("[gpu] no memory for textures and vertices\n"); return 0; }
+    xsdk_gpu_set_resolve_clears(false, false);
+    rt_log("[gpu] Xenos, %ux%u, %u MB for textures\n", (unsigned)w, (unsigned)h, (unsigned)(pool_pages / 256));
+    return 1;
+}
+
+/* ---- textures ---- */
+GpuTexture *gpu_texture(int format, uint32_t width, uint32_t height, uint32_t levels)
+{
+    static const uint32_t formats[] = {XSDK_FORMAT_R8G8B8A8, XSDK_FORMAT_R8, XSDK_FORMAT_DXT1};
+    static const uint32_t red[4] = {XSDK_CHANNEL_RED, XSDK_CHANNEL_RED, XSDK_CHANNEL_RED, XSDK_CHANNEL_RED};
+    GpuTexture *t = calloc(1, sizeof *t);
+    if (!t) return NULL;
+    if (xsdk_texture_init(&t->t, formats[format], width, height, levels, true) < 0) { free(t); return NULL; }
+    t->pages = (t->t.size_bytes + 4095) / 4096;
+    release_done(0);
+    for (int tries = 0; !find_pages(t->pages, &t->page); tries++) {
+        if (tries == 3) { free(t); return NULL; }
+        mark();
+        release_done(1);
+    }
+    memset(taken + t->page, 1, t->pages);
+    xsdk_texture_attach(&t->t, pool + t->page * 1024);
+    t->serial = ++serials;
+    if (format == GPU_R8) xsdk_texture_swizzle(&t->t, red);
+    return t;
+}
+void gpu_texture_level(GpuTexture *t, uint32_t level, const void *data, uint32_t row_bytes)
+{
+    xsdk_texture_upload(&t->t, level, data, row_bytes);
+    if (level + 1 == t->t.levels) xsdk_gpu_invalidate(t->t.address, t->t.size_bytes);
+}
+void gpu_texture_free(GpuTexture *t)
+{
+    if (!t->pages) { mark(); (void)xsdk_gpu_wait(xsdk_gpu_fence(), 1000); xsdk_texture_free(&t->t); free(t); return; }
+    if (pending_tail - pending_head == PENDING) { mark(); release_done(1); }
+    if (pending_tail - pending_head < PENDING) {
+        pending[pending_tail % PENDING].page = t->page;
+        pending[pending_tail++ % PENDING].pages = t->pages;
+    }
+    free(t);
+}
+GpuTexture *gpu_copy_texture(uint32_t rows)
+{
+    GpuTexture *t = calloc(1, sizeof *t);
+    if (t && xsdk_texture_create(&t->t, XSDK_FORMAT_A8R8G8B8, GPU_WIDTH, rows, 1, true) < 0) { free(t); t = NULL; }
+    if (t) { t->serial = ++serials; xsdk_texture_base_at_corner(&t->t); }
+    return t;
+}
+
+/* ---- shaders ---- */
+static int compile(const uint32_t *words, uint32_t count, XsdkShader *shader, GpuProgram *p, int pixel)
+{
+    XsdkXscOptions o;
+    XsdkXscShader x;
+    xsdk_xsc_default_options(&o);
+    o.optimize = true;
+    XsdkXscStatus s = xsdk_xsc_compile(words, count, &o, &x);
+    if (s != XSDK_XSC_OK) { rt_log("[gpu] a %s shader wasn't compiled (%d): %s\n", pixel ? "pixel" : "vertex", (int)s, x.message); return 0; }
+    /* the container has to outlive the shader, and be aligned as words */
+    uint32_t *box = malloc((x.container_bytes + 3) & ~3u);
+    int ok = box != NULL;
+    if (ok) { memcpy(box, x.container, x.container_bytes); ok = xsdk_shader_load(shader, box, x.container_bytes) >= 0; }
+    p->literals[pixel] = calloc(x.need_count + 1, sizeof *p->literals[pixel]);
+    p->literal_regs[pixel] = calloc(x.need_count + 1, sizeof *p->literal_regs[pixel]);
+    ok = ok && p->literals[pixel] && p->literal_regs[pixel];
+    for (size_t i = 0; ok && i < x.need_count; i++) {
+        if (x.needs[i].kind != XSDK_XSC_LITERAL) { rt_log("[gpu] a shader needs a loop or an array\n"); ok = 0; break; }
+        uint32_t n = p->literal_count[pixel]++;
+        p->literal_regs[pixel][n] = (uint16_t)x.needs[i].reg;
+        for (int j = 0; j < 4; j++) p->literals[pixel][n][j] = (float)x.needs[i].value[j];
+    }
+    for (size_t i = 0; ok && i < x.resource_count; i++) {
+        const XsdkXscResource *r = &x.resources[i];
+        if (r->kind == XSDK_XSC_SAMPLER && r->binding >= 2 && r->binding < 10) p->slot[r->binding - 2] = (int8_t)r->reg;
+        else if (r->kind == XSDK_XSC_UNIFORM_BUFFER && r->reg) { rt_log("[gpu] a shader's constants start at %u\n", (unsigned)r->reg); ok = 0; }
+    }
+    xsdk_xsc_free(&x);
+    return ok;
+}
+
+GpuProgram *gpu_program(const uint32_t *vs, uint32_t vs_words, const uint32_t *ps, uint32_t ps_words, const GpuAttr *attrs, uint32_t count, uint32_t stride_words)
+{
+    static const uint32_t formats[] = {XSDK_VERTEX_FLOAT2, XSDK_VERTEX_FLOAT3, XSDK_VERTEX_UBYTE4N, XSDK_VERTEX_UBYTE4};
+    GpuProgram *p = calloc(1, sizeof *p);
+    XsdkVertexElement e[15] = {0};
+    uint32_t stride = stride_words * 4;
+    if (!p) return NULL;
+    memset(p->slot, -1, sizeof p->slot);
+    if (!compile(vs, vs_words, &p->vs, p, 0) || !compile(ps, ps_words, &p->ps, p, 1)) { free(p); return NULL; }
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t l = attrs[i].location;
+        e[i].usage = l == 0 ? XSDK_USAGE_POSITION : l == 1 ? XSDK_USAGE_COLOR : XSDK_USAGE_TEXCOORD;
+        e[i].usage_index = l < 2 ? 0 : l - 2;
+        e[i].format = formats[attrs[i].format];
+        e[i].offset_bytes = attrs[i].offset_words * 4u;
+    }
+    NTSTATUS s = xsdk_shader_set_vertex_layout(&p->vs, e, count, &stride);
+    if (s < 0) { rt_log("[gpu] a vertex layout was refused: %08X\n", (unsigned)s); free(p); return NULL; }
+    p->stride = stride;
+    return p;
+}
+
+/* ---- draws ---- */
+volatile uint32_t *gpu_room(uint32_t words)
+{
+    uint32_t bytes = (words * 4 + 255) & ~255u;  /* no two draws share a cache line */
+    if (block_at + bytes > BLOCK_BYTES) {
+        block_fence[block] = mark();
+        block = (block + 1) % BLOCKS;
+        block_at = 0;
+        if (block_fence[block]) while (xsdk_gpu_wait(block_fence[block], 1000) < 0) rt_log("[gpu] the GPU is a second behind\n");
+    }
+    volatile uint32_t *p = ring + (block * BLOCK_BYTES + block_at) / 4;
+    block_at += bytes;
+    return p;
+}
+
+static float shadow[2][256][4];                         /* the constants the GPU has */
+static uint8_t shadow_set[2][256];
+static void constants(int pixel, uint32_t first, const float (*v)[4], uint32_t count)
+{
+    for (uint32_t i = 0; i < count;) { /* the runs that changed */
+        while (i < count && shadow_set[pixel][first + i] && !memcmp(shadow[pixel][first + i], v[i], 16)) i++;
+        uint32_t from = i;
+        while (i < count && !(shadow_set[pixel][first + i] && !memcmp(shadow[pixel][first + i], v[i], 16))) {
+            memcpy(shadow[pixel][first + i], v[i], 16);
+            shadow_set[pixel][first + i++] = 1;
+        }
+        if (i == from) break;
+        if (pixel) xsdk_gpu_set_pixel_constants(first + from, v[from], i - from);
+        else xsdk_gpu_set_vertex_constants(first + from, v[from], i - from);
+    }
+}
+
+static uint32_t factor(uint32_t f, int source, int alpha, int opaque)
+{
+    switch (f) {
+    case 0: return XSDK_BLEND_ZERO;
+    case 1: return XSDK_BLEND_ONE;
+    case 2: return source ? (alpha ? opaque ? XSDK_BLEND_ONE : XSDK_BLEND_DST_ALPHA : XSDK_BLEND_DST_COLOR) : alpha ? XSDK_BLEND_SRC_ALPHA : XSDK_BLEND_SRC_COLOR;
+    case 3: return source ? (alpha ? opaque ? XSDK_BLEND_ZERO : XSDK_BLEND_ONE_MINUS_DST_ALPHA : XSDK_BLEND_ONE_MINUS_DST_COLOR)
+                          : alpha ? XSDK_BLEND_ONE_MINUS_SRC_ALPHA : XSDK_BLEND_ONE_MINUS_SRC_COLOR;
+    case 4: return XSDK_BLEND_SRC_ALPHA;
+    case 5: return XSDK_BLEND_ONE_MINUS_SRC_ALPHA;
+    case 6: return opaque ? XSDK_BLEND_ONE : XSDK_BLEND_DST_ALPHA;
+    default: return opaque ? XSDK_BLEND_ZERO : XSDK_BLEND_ONE_MINUS_DST_ALPHA;
+    }
+}
+
+void gpu_draw(const GpuDraw *d)
+{
+    static GpuDraw old;                                 /* what the GPU was last told */
+    static struct { uint32_t serial, key; } slots[8];
+    static const uint32_t primitives[] = {XSDK_PRIMITIVE_TRIANGLE_LIST, XSDK_PRIMITIVE_LINE_LIST, XSDK_PRIMITIVE_POINT_LIST};
+    int all = fresh;
+    if (all) {
+        xsdk_gpu_set_target_at(GPU_WIDTH, GPU_ROWS, 0, xsdk_gpu_target_tiles(GPU_WIDTH, GPU_ROWS));
+        memset(slots, 0, sizeof slots);
+        fresh = 0;
+    }
+    if (all || d->program != old.program) {
+        xsdk_gpu_set_shaders(&d->program->vs, &d->program->ps);
+        for (int k = 0; k < 2; k++)
+            for (uint32_t i = 0; i < d->program->literal_count[k]; i++) constants(k, d->program->literal_regs[k][i], (const float (*)[4])&d->program->literals[k][i], 1);
+    }
+    constants(0, 0, (const float (*)[4])d->vs_const, d->vs_count);
+    constants(1, 0, (const float (*)[4])d->ps_const, d->ps_count);
+    if (all || d->z_test != old.z_test || d->z_write != old.z_write || d->z_func != old.z_func) {
+        XsdkDepthStencilState s;
+        const XsdkDepthStencil v = {.depth_test = d->z_test, .depth_write = d->z_write, .depth_compare = d->z_func};
+        xsdk_gpu_depth_stencil_state(&s, &v);
+        xsdk_gpu_set_depth_stencil(&s);
+    }
+    if (all || d->blend != old.blend || d->blend_src != old.blend_src || d->blend_dst != old.blend_dst || d->subtract != old.subtract ||
+        d->color_write != old.color_write || d->alpha_write != old.alpha_write || d->dst_alpha_one != old.dst_alpha_one) {
+        XsdkBlendState s;
+        XsdkBlend v = {.color_source = XSDK_BLEND_ONE, .color_dest = XSDK_BLEND_ZERO, .color_op = XSDK_BLEND_OP_ADD, .alpha_source = XSDK_BLEND_ONE,
+                       .alpha_dest = XSDK_BLEND_ZERO, .alpha_op = XSDK_BLEND_OP_ADD, .write_mask = (d->color_write ? 7u : 0u) | (d->alpha_write ? 8u : 0u)};
+        if (d->subtract) { v.color_dest = v.alpha_dest = XSDK_BLEND_ONE; v.color_op = v.alpha_op = XSDK_BLEND_OP_REVERSE_SUBTRACT; }
+        else if (d->blend) {
+            v.color_source = factor(d->blend_src, 1, 0, d->dst_alpha_one);
+            v.color_dest = factor(d->blend_dst, 0, 0, d->dst_alpha_one);
+            v.alpha_source = factor(d->blend_src, 1, 1, d->dst_alpha_one);
+            v.alpha_dest = factor(d->blend_dst, 0, 1, d->dst_alpha_one);
+        }
+        xsdk_gpu_blend_state(&s, &v);
+        xsdk_gpu_set_blend(&s);
+    }
+    if (all || d->cull != old.cull) {
+        static const uint32_t culls[] = {XSDK_CULL_NONE, XSDK_CULL_BACK, XSDK_CULL_FRONT, XSDK_CULL_NONE};
+        XsdkRasterState s;
+        const XsdkRaster v = {.cull = culls[d->cull], .front_clockwise = true, .fill = XSDK_FILL_SOLID};
+        xsdk_gpu_raster_state(&s, &v);
+        xsdk_gpu_set_raster(&s);
+    }
+    if (all || memcmp(d->viewport, old.viewport, sizeof d->viewport))
+        xsdk_gpu_set_viewport(d->viewport[0], d->viewport[1], d->viewport[2], d->viewport[3], d->viewport[4], d->viewport[5]);
+    if (all || memcmp(d->scissor, old.scissor, sizeof d->scissor))
+        xsdk_gpu_set_scissor((uint32_t)d->scissor[0], (uint32_t)d->scissor[1], (uint32_t)d->scissor[2], (uint32_t)d->scissor[3]);
+    for (int i = 0; i < 8; i++) {
+        int slot = d->program->slot[i];
+        if (slot < 0 || slot >= 8 || !(d->tex_mask >> i & 1)) continue;
+        uint32_t key = 1u | d->tex[i].wrap_s << 1 | d->tex[i].wrap_t << 3 | d->tex[i].linear << 5 | d->tex[i].mip << 6;
+        GpuTexture *t = d->tex[i].texture;
+        if (slots[slot].serial == t->serial && slots[slot].key == key) continue;
+        static XsdkSamplerState samplers[256];
+        static uint8_t made[256];
+        if (!made[key]) {
+            static const uint32_t wraps[] = {XSDK_ADDRESS_CLAMP, XSDK_ADDRESS_WRAP, XSDK_ADDRESS_MIRROR, XSDK_ADDRESS_CLAMP};
+            XsdkSampler s = {.mag_filter = d->tex[i].linear, .min_filter = d->tex[i].linear, .mip_filter = d->tex[i].mip == 2,
+                             .address_u = wraps[d->tex[i].wrap_s], .address_v = wraps[d->tex[i].wrap_t], .level_count = d->tex[i].mip ? 0 : 1};
+            xsdk_texture_sampler_state(&samplers[key], &s);
+            made[key] = 1;
+        }
+        xsdk_gpu_set_texture((uint32_t)slot, &t->t, &samplers[key]);
+        slots[slot].serial = t->serial;
+        slots[slot].key = key;
+    }
+    uint32_t v = xsdk_gpu_address(d->vertices), i = xsdk_gpu_address(d->indices);
+    xsdk_gpu_invalidate(v, i + ((d->index_count * 2 + 3) & ~3u) - v);
+    xsdk_gpu_set_vertices(0, v, d->vertex_bytes);
+    xsdk_gpu_draw_indexed(primitives[d->primitive], i, d->index_count, false);
+    old = *d;
+}
+
+void gpu_copy(GpuTexture *to, int x, int y, int width, int height)
+{
+    if (fresh) xsdk_gpu_set_target_at(GPU_WIDTH, GPU_ROWS, 0, xsdk_gpu_target_tiles(GPU_WIDTH, GPU_ROWS));
+    xsdk_gpu_set_resolve_clears(false, false);
+    xsdk_gpu_resolve_texture_rect(&to->t, (uint32_t)x, (uint32_t)y, (uint32_t)width, (uint32_t)height, 0);
+    fresh = 1;
+}
+
+void gpu_present(uint32_t clear_argb, float clear_depth, int clear_color, int clear_z)
+{
+    uint32_t address;
+    if (fresh) xsdk_gpu_set_target_at(GPU_WIDTH, GPU_ROWS, 0, xsdk_gpu_target_tiles(GPU_WIDTH, GPU_ROWS));
+    if (xsdk_present_begin(&address, 1000) < 0) { rt_log("[gpu] no buffer to show a picture in\n"); return; }
+    xsdk_gpu_set_depth_clear(clear_depth, 0);
+    xsdk_gpu_set_resolve_clears(clear_color, clear_z);
+    xsdk_gpu_resolve(address, GPU_WIDTH, GPU_HEIGHT, clear_argb);
+    xsdk_present_end();
+    mark();
+    release_done(0);
+    fresh = 1;
+}

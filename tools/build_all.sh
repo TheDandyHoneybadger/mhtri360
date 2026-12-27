@@ -30,7 +30,7 @@ checkout() { # <pasta> <url> <commit>
 mkdir -p "$WORK" "$OUT"
 
 step "1/7 Pacotes do Linux (pode pedir a sua senha)"
-PKGS="build-essential bison flex texinfo libgmp-dev libmpfr-dev libmpc-dev curl ca-certificates xz-utils patch python3 cmake ninja-build git"
+PKGS="build-essential bison flex texinfo libgmp-dev libmpfr-dev libmpc-dev curl ca-certificates xz-utils patch python3 cmake ninja-build git libegl-dev libgl-dev libegl1 libgl1-mesa-dri"
 MISSING=$(for p in $PKGS; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || echo "$p"; done)
 if [ -n "$MISSING" ]; then
 	sudo apt-get update
@@ -67,14 +67,18 @@ if [ "$(cat "$GEN/.stamp" 2>/dev/null || true)" != "$STAMP" ]; then
 fi
 cp "$GEN/image.bin" "$OUT/"
 
-step "5/7 Teste no PC (60 segundos) -> diagnostico.txt"
+step "5/7 Teste no PC (90 segundos) -> diagnostico.txt e capturas"
 cmake -S "$SRC" -B "$WORK/pc" -G Ninja -DGEN="$GEN" >/dev/null
 cmake --build "$WORK/pc" -j "$JOBS"
+rm -rf "$OUT/capturas"
+mkdir -p "$OUT/capturas"
 {
 	echo "== report.json"; cat "$GEN/report.json"
 	echo; echo "== execucao no PC"
-	timeout 75 "$WORK/pc/mhtri360" "$OUT" 60 2>&1 | head -c 2000000 || true
+	# Desenha com o OpenGL do Mesa, aperta A sozinho a cada 4 segundos e salva o que aparece
+	LIBGL_ALWAYS_SOFTWARE=1 MHTRI360_SHOTS="$OUT/capturas" MHTRI360_PRESS=4 timeout 110 "$WORK/pc/mhtri360" "$OUT" 90 2>&1 | head -c 2000000 || true
 } >"$OUT/diagnostico.txt"
+python3 "$SRC/tools/capturas.py" "$OUT/capturas"
 tail -n 15 "$OUT/diagnostico.txt"
 [ -z "${SKIP_XEX:-}" ] || { echo "SKIP_XEX: paro aqui"; exit 0; }
 

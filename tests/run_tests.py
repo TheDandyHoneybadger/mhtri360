@@ -4,11 +4,15 @@
 2. paired singles, which qemu doesn't run: against a model written here from the CPU manual's definitions;
 3. a program built for the guest, packed as a DOL, recompiled, and compared with the same source built natively;
 4. a module that is loaded at two addresses, against the same source built natively;
-5. the system layer, with a guest program that has a scheduler of its own.
+5. the system layer, with a guest program that has a scheduler of its own;
+6. the graphics: command streams through the renderer, on this PC's OpenGL, against integer arithmetic.
+
+With an argument, one part only: cpu, code, system or graphics.
 """
 from __future__ import annotations
 
 import math
+import os
 import random
 import re
 import struct
@@ -26,7 +30,7 @@ from emit import simple  # noqa: E402
 PPC = "powerpc-linux-gnu-"
 QEMU = ["qemu-ppc", "-cpu", "7447a"]
 GUEST = ["-fno-asynchronous-unwind-tables", "-mcpu=750", "-ffreestanding", "-fno-pic", "-fno-builtin", "-fno-jump-tables"]
-CORE = [ROOT / "runtime/rt_core.c", ROOT / "runtime/rt_hw.c"]
+CORE = [ROOT / "runtime" / f"{n}.c" for n in ("rt_core", "rt_hw", "gx_fifo", "gx_shader", "gx_texture", "gpu_none")]
 WARN = ["-O2", "-Wall", "-Werror", "-Wno-unused-label", f"-I{ROOT / 'runtime'}"]
 HOSTS = {"x86": (["gcc", "-ffp-contract=off"], []),
          "ppc": ([PPC + "gcc", "-static", "-ffp-contract=off", "-mcpu=750"], QEMU)}
@@ -143,7 +147,7 @@ int main(void) {{
     return 0;
 }}""")
     cc, emu = HOSTS["ppc"]
-    run(*cc, *WARN, "-o", d / "insn", d / "insn.c", d / "stubs.S", *CORE, "-lm")
+    run(*cc, *WARN, "-o", d / "insn", d / "insn.c", d / "stubs.S", *CORE, "-lpthread", "-lm")
     out = run(*emu, d / "insn").splitlines()
     bad, cases = map(int, out[-1].split())
     if bad:
@@ -254,7 +258,7 @@ int main(void) {{
     return bad != 0;
 }}""")
     for host, (cc, emu) in HOSTS.items():
-        run(*cc, *WARN, "-o", d / f"ps_{host}", d / "ps.c", *CORE, "-lm")
+        run(*cc, *WARN, "-o", d / f"ps_{host}", d / "ps.c", *CORE, "-lpthread", "-lm")
         run(*emu, d / f"ps_{host}")
         print(f"paired singles ({host}): {len(checks)} arithmetic and {len(q)} quantized cases")
 
@@ -297,7 +301,7 @@ def test_program(d: Path) -> None:
                                      d / "symbols.txt", "--out", gen, "--per-file", 5).strip())
         for host, (cc, emu) in HOSTS.items():
             exe = d / f"prog_{host}{opt}"
-            run(*cc, *WARN, f"-I{gen}", "-o", exe, *gen.glob("*.c"), *CORE, ROOT / "tests/host.c", "-lm")
+            run(*cc, *WARN, f"-I{gen}", "-o", exe, *gen.glob("*.c"), *CORE, ROOT / "tests/host.c", "-lpthread", "-lm")
             got = run(*emu, exe, gen / "image.bin", results)
             if got != want:
                 diff = [(i, g, w) for i, (g, w) in enumerate(zip(got.split(), want.split())) if g != w]
@@ -331,7 +335,7 @@ def test_module(d: Path) -> None:
             raise SystemExit("a label inside a function has no entry")
         for host, (cc, emu) in HOSTS.items():
             exe = d / f"mod_{host}{opt}"
-            run(*cc, *WARN, f"-I{gen}", "-o", exe, *gen.glob("*.c"), *CORE, ROOT / "tests/module_host.c", "-lm")
+            run(*cc, *WARN, f"-I{gen}", "-o", exe, *gen.glob("*.c"), *CORE, ROOT / "tests/module_host.c", "-lpthread", "-lm")
             for base in (0x80900000, 0x80B12340):
                 (d / "linked").write_bytes(make_rso.link(rso, how, base, base + 0x20000, at, r13))
                 got = run(*emu, exe, gen / "image.bin", d / "linked", f"{base:x}", f"{r13:x}", f"{how['run']:x}", "80C00000")
@@ -352,6 +356,11 @@ dsp
 task 0
 mixed 2
 audio
+picture
+no pad 1
+pad 0
+kind 2
+samples
 read 1
 arg 42
 sum {sum}
@@ -400,7 +409,7 @@ def make_disc(d: Path, rng: random.Random) -> int:
 
 def test_system(d: Path, rng: random.Random) -> None:
     make_dol(d, "-O2", "os_guest.c")
-    gen, src = d / "os", [ROOT / "runtime" / f"{n}.c" for n in ("rt_os", "rt_ios", "main")]
+    gen, src = d / "os", [ROOT / "runtime" / f"{n}.c" for n in ("rt_os", "rt_ios", "rt_pad", "main")]
     run(sys.executable, ROOT / "recomp/recomp.py", "--dol", d / "guest.dol", "--symbols", d / "symbols.txt", "--out", gen,
         "--replace", ROOT / "config/replace.txt", "--allow-missing")
     for host, (cc, emu) in HOSTS.items():
@@ -408,23 +417,53 @@ def test_system(d: Path, rng: random.Random) -> None:
         want = OS_WANT.format(a=worker(1), b=worker(2), sum=make_disc(disc, rng))
         (disc / "image.bin").write_bytes((gen / "image.bin").read_bytes())
         exe = d / f"os_{host}"
-        run(*cc, *WARN, f"-I{gen}", "-o", exe, *gen.glob("*.c"), *CORE, *src, "-lpthread", "-lm")
-        out = run(*emu, exe, disc, "60", timeout=90)
+        link = [*cc, *WARN, f"-I{gen}", "-o", exe, *gen.glob("*.c"), *src]
+        gl = host == "x86" and subprocess.run([*link, *CORE[:-1], ROOT / "runtime/gpu_gl.c", "-lEGL", "-lGL", "-lpthread", "-lm"], capture_output=True).returncode == 0
+        if not gl:
+            run(*link, *CORE, "-lpthread", "-lm")
+        out = run(*emu, exe, disc, "60", timeout=90, env={**os.environ, "MHTRI360_SHOTS": str(disc)})
+        shot = disc / "quadro_000001.bmp"
+        if gl and shot.exists():  # halves, red and green, bottom row first and blue before green
+            data = shot.read_bytes()[54 + 100 * 640 * 3:]
+            if data[300:303] != b"\0\0\xff" or data[1500:1503] != b"\0\xff\0":
+                raise SystemExit(f"the guest's picture is wrong: {data[300:303]!r} {data[1500:1503]!r}")
+            print("system: the guest's picture, through the GPU")
         got = "".join(x + "\n" for x in out.splitlines() if not x.startswith("["))
         if got != want:
             raise SystemExit(f"system on {host} differs; the log:\n{out}\nwanted:\n{want}")
-        print(f"system ({host}): threads, sleep, retraces, disc and NAND, DSP")
+        print(f"system ({host}): threads, sleep, retraces, disc and NAND, DSP, pad")
+
+
+def test_graphics(d: Path) -> None:
+    exe = d / "gx_test"
+    src = [ROOT / "tests/gx_test.c", *(ROOT / "runtime" / f"{n}.c" for n in ("gx_shader", "gx_texture", "gpu_gl"))]
+    if subprocess.run(["gcc", "-std=gnu17", "-O1", *WARN, f"-I{ROOT / 'runtime'}", "-o", exe, *src, "-lEGL", "-lGL", "-lm"], capture_output=True).returncode:
+        print("graphics: SKIPPED, no OpenGL to build with (libegl-dev, libgl-dev)")
+        return
+    r = subprocess.run([exe], capture_output=True, text=True)
+    if r.returncode == 77:
+        print("graphics: SKIPPED, no OpenGL 4.5 here")
+    elif r.returncode:
+        raise SystemExit(f"graphics: {r.stdout}{r.stderr}")
+    else:
+        print(f"graphics: {r.stdout.splitlines()[-1]}")
 
 
 def main() -> None:
+    only = sys.argv[1] if len(sys.argv) > 1 else ""
     rng = random.Random(1)
     with tempfile.TemporaryDirectory() as t:
         d = Path(t)
-        test_instructions(d, rng)
-        test_paired(d, rng)
-        test_program(d)
-        test_module(d)
-        test_system(d, rng)
+        if only in ("", "cpu"):
+            test_instructions(d, rng)
+            test_paired(d, rng)
+        if only in ("", "code"):
+            test_program(d)
+            test_module(d)
+        if only in ("", "system"):
+            test_system(d, rng)
+        if only in ("", "graphics"):
+            test_graphics(d)
     print("all passed")
 
 

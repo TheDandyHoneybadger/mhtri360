@@ -54,6 +54,12 @@ uint64_t rt_io_read(uint32_t addr, int size);
 void rt_io_write(uint32_t addr, uint64_t v, int size);
 
 static inline int rt_is_ram(uint32_t a) { return !(a & 0x2C000000u); }
+/* Whether size bytes from a are all in MEM1 or all in MEM2 */
+static inline int rt_range(uint32_t a, uint32_t size)
+{
+    uint32_t top = a & 0x10000000u ? 0x04000000u : 0x01800000u, off = a & 0x0FFFFFFFu;
+    return rt_is_ram(a) && off < top && size <= top - off;
+}
 static inline uint8_t *rt_ptr(uint32_t a) { return rt_mem + ((a & 0x03FFFFFFu) + ((a & 0x10000000u) >> 3)); }
 
 static inline uint16_t rt_swap16(uint16_t v) { return __builtin_bswap16(v); }

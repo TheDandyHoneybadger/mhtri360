@@ -6,7 +6,7 @@
  * loaded again goes on by returning from the OSLoadContext it left through, up to the caller the real one returns to.
  *
  * Interrupts are taken at polls (RT_LOOP), on the running thread and with a copy of its registers. */
-#include "rt_sys.h"
+#include "gx.h"
 #include "funcs.h"
 #include <pthread.h>
 #include <semaphore.h>
@@ -217,9 +217,12 @@ void rt_poll(Ctx *c)
     rt_poll_count = RT_POLL_EVERY;
     if (!(c->msr & MSR_EE)) return;
     int any = 1;
+    gx_publish();
+    rt_pad_tick();
     if (rt_dec_due()) interrupt(c, DECREMENTER);
     else if (cb_head != cb_tail) interrupt(c, CALLBACK);
-    else if (rt_pe_due()) interrupt(c, INT_PE_FINISH);
+    else if (rt_token_due()) interrupt(c, INT_PE_TOKEN);
+    else if (gx_finished()) interrupt(c, INT_PE_FINISH);
     else if (rt_dsp_due()) interrupt(c, INT_DSP);
     else if (rt_ai_due()) interrupt(c, INT_AI_DMA);
     else if (rt_vi_due()) interrupt(c, INT_VI);
@@ -265,6 +268,7 @@ void hle_WriteUARTN(Ctx *c) { print(c->r[3], c->r[4]); c->r[3] = 0; }
 /* What every guest thread is doing: read while they run, so a snapshot may be a little torn */
 static void report(void)
 {
+    gx_report();
     rt_log("[state] %u retraces; the current thread is %08X\n", (unsigned)rt_retraces, rt_r32(CURRENT_THREAD));
     for (Thread *t = threads; t; t = t->next) {
         uint32_t k = t->context;
@@ -277,6 +281,15 @@ static void report(void)
 void hle_RSONotifyModuleLoaded(Ctx *c) { rt_module_loaded(c->r[3]); }
 
 /* ---- start-up ---- */
+static _Noreturn void quit(void)
+{
+#ifndef __xenon__
+    fflush(NULL);
+    _Exit(0); /* the renderer is still drawing: nothing may be taken down under it */
+#endif
+    exit(0);
+}
+
 static void *first_thread(void *arg)
 {
     Thread *t = arg;
@@ -284,7 +297,7 @@ static void *first_thread(void *arg)
     t->c.msr = 0x2032;       /* interrupts off, as the console's loader leaves them */
     rt_call(&t->c, rt_entry);
     rt_log("[boot] the game returned\n");
-    exit(0);
+    quit();
 }
 
 int rt_boot(const char *dir, unsigned seconds)
@@ -297,6 +310,7 @@ int rt_boot(const char *dir, unsigned seconds)
     if (!rt_disc_open(dir)) return 1;
     rt_disc_boot_info();
     rt_nand_init();
+    gx_start();
     rt_log("[boot] %u functions, entry %08X\n", (unsigned)rt_func_count, rt_entry);
     current = new_thread(0);
     pthread_attr_init(&a);
@@ -307,6 +321,6 @@ int rt_boot(const char *dir, unsigned seconds)
         struct timespec t = {1, 0};
         nanosleep(&t, NULL);
         if (s == 30 || s == seconds) report();
-        if (s == seconds) exit(0);
+        if (s == seconds) quit();
     }
 }

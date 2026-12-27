@@ -9,7 +9,8 @@ Recompilador estático para rodar, no Xbox 360 (RGH/JTAG), a **sua própria cóp
 
 ## Estado
 
-O jogo **ainda não aparece na tela**: não há gráficos nem som. Hoje o resultado serve para ver até onde o boot chega.
+O renderizador e o controle existem e passam nos testes com programas próprios. Falta ver o que o jogo desenha com eles.
+Ainda não há som.
 
 - [x] CPU: Broadway → C, com testes contra o PowerPC do qemu
 - [x] Sistema: threads, interrupções, tempo, disco e NAND (testado com um programa próprio, não com o jogo)
@@ -17,8 +18,10 @@ O jogo **ainda não aparece na tela**: não há gráficos nem som. Hoje o result
 - [x] Recompilar o `main.dol` real: no console, o SDK do Wii inicia (OS, NAND, disco, vídeo)
 - [x] Recompilar os módulos `.rso` que o jogo carrega do disco (testado com um módulo próprio)
 - [ ] Boot até o `main` do jogo
-- [ ] Gráficos: GX → Xenos (vértices, texturas, TEV)
-- [ ] Áudio, controles, saves
+- [x] Gráficos na GPU: GX → Xenos (vértices, luzes, texturas, TEV), testados no PC com OpenGL
+- [x] Controle do Xbox 360 como Classic Controller
+- [ ] Gráficos do jogo conferidos no console
+- [ ] Áudio, saves
 
 ## Uso (Windows)
 
@@ -29,8 +32,12 @@ O jogo **ainda não aparece na tela**: não há gráficos nem som. Hoje o result
 O `.bat` usa o WSL e instala o Debian se faltar. Na primeira vez ele compila o GCC do
 [xsdk](https://github.com/xenosworks/xsdk), o que leva de 30 a 90 minutos; depois, só refaz o que mudou.
 
-`saida_xbox360/diagnostico.txt` traz o relatório da recompilação e o log de 60 segundos no PC. É o arquivo a enviar
-quando algo falhar. O resto da pasta contém o seu jogo: não envie nem distribua.
+`saida_xbox360/diagnostico.txt` traz o relatório da recompilação e o log de 90 segundos no PC, e `capturas` traz imagens
+do que o jogo desenhou nesse teste. São os arquivos a enviar quando algo falhar. O resto da pasta contém o seu jogo: não
+envie nem distribua.
+
+Botões, pela posição: A do controle = B do Classic Controller, B = A, X = Y, Y = X, LB/RB = L/R, LT/RT = ZL/ZR,
+Start = +, Back = −.
 
 No Linux:
 
@@ -43,7 +50,7 @@ O disco é aberto pelo [nodtool](https://github.com/encounter/nod). Do decomp
 
 ## Testes
 
-Precisam de `gcc`, `gcc-powerpc-linux-gnu` e `qemu-user`:
+Precisam de `gcc`, `gcc-powerpc-linux-gnu`, `qemu-user` e, para os gráficos, `libegl-dev`, `libgl-dev` e `libgl1-mesa-dri`:
 
 ```bash
 python3 tests/run_tests.py
@@ -61,11 +68,21 @@ python3 tests/run_tests.py
   toca o hardware (`config/replace.txt`): contextos, interrupções, tempo e as chamadas ao IOS.
 - Cada thread do jogo tem uma thread do host, e só uma roda por vez (`runtime/rt_os.c`).
 - O disco é a pasta extraída, e a NAND é a pasta `nand` ao lado dela (`runtime/rt_ios.c`).
+- Gráficos: `runtime/gx_fifo.c` lê, em uma thread própria, os comandos que o jogo manda ao GX, inclusive as *display
+  lists*. `gx_shader.c` escreve em SPIR-V um shader para cada combinação de luzes, coordenadas e TEV, e no console o xsdk
+  o compila na primeira vez que aparece. `gpu_xenos.c` desenha em 1280x720 na GPU do Xbox 360; `gpu_gl.c` faz o mesmo no
+  PC, para testes e capturas. Não há renderização por software no console.
+- O controle entra no lugar da biblioteca do Wii Remote (`runtime/rt_pad.c`).
 - Instrução sem tradução para com uma mensagem. O primeiro uso de cada registrador de hardware vai para o log.
+
+O console é acessado pelo [xsdk](https://github.com/xenosworks/xsdk). O port de NSMBW
+([Matherzinho/NSMBW---Xbox-360-Port](https://github.com/Matherzinho/NSMBW---Xbox-360-Port)) serviu de referência sobre a
+GPU do console; nenhum código dele está aqui.
 
 ## Limites conhecidos
 
 - `fres`, `frsqrte` e as versões *paired* dão o valor exato, não a estimativa de 12 bits do Wii.
 - Os registradores de hardware só guardam o que é escrito, salvo os poucos em que o código espera.
-- Controles, rede e áudio não têm dispositivo: o jogo recebe "não existe".
+- Gráficos: a cópia do buffer de profundidade, as leituras de pixels pela CPU e o *emboss* ainda não são feitos.
+- Rede e áudio não têm dispositivo: o jogo recebe "não existe".
 - Os registradores ficam na memória; mantê-los em variáveis locais é o próximo ganho de desempenho.
