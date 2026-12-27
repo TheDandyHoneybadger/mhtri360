@@ -1,0 +1,106 @@
+#!/bin/bash
+# Do disco ao .xex, dentro do WSL ou do Linux. Chamado pelo mhtri360.bat:
+#   build_all.sh <disco .wbfs/.iso/.rvz> <pasta de saida>
+# Rodando de novo, pula o que ja esta pronto. SKIP_XEX=1 para antes do Xbox 360 (so o teste no PC).
+set -euo pipefail
+
+DISC="${1:?uso: build_all.sh <disco> <pasta de saida>}"
+OUT="${2:?uso: build_all.sh <disco> <pasta de saida>}"
+SRC="$(cd "$(dirname "$0")/.." && pwd)"
+WORK="${MHTRI360_WORK:-$HOME/mhtri360-build}"
+XSDK="$WORK/xsdk"
+XGCC="$HOME/xsdk-gcc"        # o mesmo lugar que o gow360 usa: a toolchain e aproveitada
+DISC_ID=RMHE08
+DOL_SHA1=bf4850739478caaedfe675949eb7c28595a7fde9
+DECOMP_REV=fcb952e46628f753614516f8fccb991c4067aa57
+XSDK_REV=6fc921789543ca47eb869419dfef9fac35912999
+NOD_URL=https://github.com/encounter/nod/releases/download/v1.4.4/nodtool-linux-x86_64
+NOD_SHA256=cf20828d1a437ca14ed7acfd5545e1a0e62c082f5a77240a399aa4f172119fc4
+JOBS=$(nproc)
+
+step() { printf '\n\033[1;36m==== %s\033[0m\n' "$*"; }
+die() { printf '\n\033[1;31mERRO: %s\033[0m\n' "$*" >&2; exit 1; }
+checkout() { # <pasta> <url> <commit>
+	[ "$(git -C "$1" rev-parse HEAD 2>/dev/null || true)" = "$3" ] && return
+	mkdir -p "$1"
+	[ -d "$1/.git" ] || git -C "$1" init -q
+	git -C "$1" fetch -q --depth 1 "$2" "$3"
+	git -C "$1" checkout -q --force FETCH_HEAD
+}
+[ -f "$DISC" ] || die "disco nao encontrado: $DISC"
+mkdir -p "$WORK" "$OUT"
+
+step "1/7 Pacotes do Linux (pode pedir a sua senha)"
+PKGS="build-essential bison flex texinfo libgmp-dev libmpfr-dev libmpc-dev curl ca-certificates xz-utils patch python3 cmake ninja-build git"
+MISSING=$(for p in $PKGS; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || echo "$p"; done)
+if [ -n "$MISSING" ]; then
+	sudo apt-get update
+	# shellcheck disable=SC2086
+	sudo apt-get install -y $MISSING
+fi
+
+step "2/7 Extraindo o disco"
+if [ ! -f "$OUT/.disco_ok" ]; then
+	NOD="$WORK/nodtool"
+	if ! echo "$NOD_SHA256  $NOD" | sha256sum -c --status 2>/dev/null; then
+		curl -fsSL -o "$NOD" "$NOD_URL"
+		echo "$NOD_SHA256  $NOD" | sha256sum -c --status || die "o nodtool baixado nao confere"
+	fi
+	chmod +x "$NOD"
+	rm -rf "$OUT/sys" "$OUT/files"
+	"$NOD" extract -q "$DISC" "$OUT" || die "nao consegui abrir o disco"
+	ID=$(head -c 6 "$OUT/sys/boot.bin")
+	[ "$ID" = "$DISC_ID" ] || die "este disco e $ID; so a versao americana ($DISC_ID) e suportada"
+	touch "$OUT/.disco_ok"
+fi
+
+step "3/7 Mapa de funcoes do decomp"
+checkout "$WORK/decomp" https://github.com/InusualZ/mhtri-decomp "$DECOMP_REV"
+
+step "4/7 Recompilando o jogo para C"
+GEN="$WORK/gen"
+STAMP=$(cat "$SRC"/recomp/*.py "$SRC/config/replace.txt" | sha256sum | cut -c1-16)-$DECOMP_REV
+if [ "$(cat "$GEN/.stamp" 2>/dev/null || true)" != "$STAMP" ]; then
+	rm -rf "$GEN"
+	python3 "$SRC/recomp/recomp.py" --dol "$OUT/sys/main.dol" --sha1 "$DOL_SHA1" --out "$GEN" \
+		--symbols "$WORK/decomp/config/$DISC_ID/symbols.txt" --replace "$SRC/config/replace.txt"
+	echo "$STAMP" >"$GEN/.stamp"
+fi
+cp "$GEN/image.bin" "$OUT/"
+
+step "5/7 Teste no PC (60 segundos) -> diagnostico.txt"
+cmake -S "$SRC" -B "$WORK/pc" -G Ninja -DGEN="$GEN" >/dev/null
+cmake --build "$WORK/pc" -j "$JOBS"
+{
+	echo "== report.json"; cat "$GEN/report.json"
+	echo; echo "== execucao no PC"
+	timeout 75 "$WORK/pc/mhtri360" "$OUT" 60 2>&1 | head -c 2000000 || true
+} >"$OUT/diagnostico.txt"
+tail -n 15 "$OUT/diagnostico.txt"
+[ -z "${SKIP_XEX:-}" ] || { echo "SKIP_XEX: paro aqui"; exit 0; }
+
+step "6/7 SDK do Xbox 360 (na primeira vez compila o GCC: 30 a 90 minutos)"
+checkout "$XSDK" https://github.com/xenosworks/xsdk "$XSDK_REV"
+if [ ! -x "$XGCC/bin/powerpc-xsdk-elf-g++" ]; then
+	TW="$HOME/xsdk-gcc-work"
+	rm -rf "$TW/build/gcc"   # uma etapa interrompida no meio nao recomeca limpa
+	MEMJ=$(awk '/MemAvailable/ {printf "%d", $2 / 1500000}' /proc/meminfo)   # ~1,5 GB por processo
+	TJOBS=$JOBS
+	if [ "$MEMJ" -ge 1 ] && [ "$MEMJ" -lt "$TJOBS" ]; then TJOBS=$MEMJ; fi
+	(cd "$XSDK" && PREFIX="$XGCC" WORK="$TW" JOBS=$TJOBS bash tools/toolchain/build.sh) || {
+		LOG=$(ls -t "$TW"/logs/*.log 2>/dev/null | head -n1 || true)
+		[ -n "$LOG" ] && tail -n 40 "$LOG"
+		die "a toolchain nao compilou"
+	}
+	rm -rf "$TW"
+fi
+make -C "$XSDK" -j "$JOBS" TOOLCHAIN="$XGCC/bin/powerpc-xsdk-elf-" build/libxsdk.a
+
+step "7/7 Compilando o .xex"
+cmake -S "$SRC" -B "$WORK/x360" -G Ninja -DGEN="$GEN" -DCMAKE_TOOLCHAIN_FILE="$XSDK/cmake/xsdk.cmake" -DXSDK_TOOLCHAIN="$XGCC" >/dev/null
+cmake --build "$WORK/x360" -j "$JOBS"
+cp "$WORK/x360/mhtri360.xex" "$OUT/"
+
+printf '\n\033[1;32mPRONTO: %s\033[0m\n' "$OUT"
+echo "Copie a pasta inteira para o HDD do Xbox 360 (RGH/JTAG) e abra o mhtri360.xex."
+echo "Ela tem arquivos do seu jogo: nao distribua."

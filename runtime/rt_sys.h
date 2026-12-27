@@ -1,0 +1,23 @@
+/* What the parts of the system layer share. */
+#pragma once
+#include "ppc_rt.h"
+
+#define TB_HZ 60750000ull /* the time base: a quarter of the 243 MHz bus */
+
+enum { INT_PE_FINISH = 19, INT_VI = 24 };
+
+/* rt_hw.c: time and hardware registers */
+uint64_t rt_time_base(void);
+int rt_dec_due(void);          /* takes the decrementer's interrupt, once each time it runs out */
+int rt_vi_due(void);           /* a retrace has begun and the game wants its interrupt */
+int rt_pe_due(void);           /* the GPU reached the end of a frame's commands */
+extern uint32_t rt_retraces;
+
+/* rt_os.c */
+void rt_call_back(uint32_t fn, uint32_t a, uint32_t b); /* runs fn(a, b) as an interrupt, at the next poll */
+int rt_boot(const char *dir);
+
+/* rt_ios.c */
+int rt_disc_open(const char *dir);                      /* the folder with sys/ and files/ */
+void rt_disc_read(uint64_t off, uint32_t addr, uint32_t size);
+void rt_disc_boot_info(void);                           /* what the console's loader leaves in low memory */

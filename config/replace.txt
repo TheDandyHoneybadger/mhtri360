@@ -1,0 +1,75 @@
+# Functions of the Wii SDK that the host implements (runtime/rt_os.c, rt_ios.c). Everything else of the SDK, its
+# scheduler, mutexes, message queues, alarms, DVD queue and NAND library included, is the game's own code, recompiled.
+
+# contexts: each guest thread is a host thread, and one runs at a time
+OSSaveContext
+OSLoadContext
+OSInitContext
+OSClearContext
+OSSwitchFiber
+OSSwitchFiberEx
+__OSLoadFPUContext
+__OSSaveFPUContext
+OSSaveFPUContext
+OSSwitchFPUContext
+
+# address translation and caches
+BATConfig
+__OSInitMemoryProtection
+__OSRestoreCodeExecOnMEM1
+__OSCacheInit
+DCEnable
+DCInvalidateRange
+DCFlushRange
+DCStoreRange
+DCFlushRangeNoSync
+DCStoreRangeNoSync
+ICInvalidateRange
+ICFlashInvalidate
+ICEnable
+__LCEnable
+LCEnable
+LCDisable
+LCLoadBlocks
+LCStoreBlocks
+LCQueueLength
+LCQueueWait
+
+# hardware with no counterpart yet
+__AIClockInit
+__OSInitAudioSystem
+__OSStopAudioSystem
+__VISendI2CData
+PPCHalt
+
+# text the game prints
+__write_console
+WriteUARTN
+
+# IOS: the disc, the NAND, titles
+IPCInit
+IPCReInit
+IPCCltInit
+IOS_Open
+IOS_OpenAsync
+IOS_OpenTimed
+IOS_Close
+IOS_CloseAsync
+IOS_CloseTimed
+IOS_Read
+IOS_ReadAsync
+IOS_Write
+IOS_WriteAsync
+IOS_SeekAsync
+IOS_Ioctl
+IOS_IoctlAsync
+IOS_Ioctlv
+IOS_IoctlvAsync
+IOS_IoctlvReboot
+
+# the game's functions that the host calls
+@OSDisableScheduler
+@OSEnableScheduler
+@__OSReschedule
+@__OSGetInterruptHandler
+@DecrementerExceptionCallback

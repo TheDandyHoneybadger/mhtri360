@@ -2,7 +2,8 @@
 
 1. instructions: random operands, the recompiled C against the instruction itself run by qemu's PowerPC;
 2. paired singles, which qemu doesn't run: against a model written here from the CPU manual's definitions;
-3. a program built for the guest, packed as a DOL, recompiled, and compared with the same source built natively.
+3. a program built for the guest, packed as a DOL, recompiled, and compared with the same source built natively;
+4. the system layer, with a guest program that has a scheduler of its own.
 """
 from __future__ import annotations
 
@@ -22,13 +23,14 @@ from emit import simple  # noqa: E402
 
 PPC = "powerpc-linux-gnu-"
 QEMU = ["qemu-ppc", "-cpu", "7447a"]
+CORE = [ROOT / "runtime/rt_core.c", ROOT / "runtime/rt_hw.c"]
 WARN = ["-O2", "-Wall", "-Werror", "-Wno-unused-label", f"-I{ROOT / 'runtime'}"]
 HOSTS = {"x86": (["gcc", "-ffp-contract=off"], []),
          "ppc": ([PPC + "gcc", "-static", "-ffp-contract=off", "-mcpu=750"], QEMU)}
 
 
 def run(*cmd, **kw) -> str:
-    p = subprocess.run([str(x) for x in cmd], capture_output=True, text=True, **kw)
+    p = subprocess.run([str(x) for x in cmd], capture_output=True, text=True, errors="replace", **kw)
     if p.returncode:
         raise SystemExit(f"{' '.join(map(str, cmd))}\nexit {p.returncode}\n{p.stdout[-3000:]}{p.stderr[-3000:]}")
     return p.stdout
@@ -136,7 +138,7 @@ int main(void) {{
     return 0;
 }}""")
     cc, emu = HOSTS["ppc"]
-    run(*cc, *WARN, "-o", d / "insn", d / "insn.c", d / "stubs.S", ROOT / "runtime/rt_core.c", "-lm")
+    run(*cc, *WARN, "-o", d / "insn", d / "insn.c", d / "stubs.S", *CORE, "-lm")
     out = run(*emu, d / "insn").splitlines()
     bad, cases = map(int, out[-1].split())
     if bad:
@@ -247,16 +249,16 @@ int main(void) {{
     return bad != 0;
 }}""")
     for host, (cc, emu) in HOSTS.items():
-        run(*cc, *WARN, "-o", d / f"ps_{host}", d / "ps.c", ROOT / "runtime/rt_core.c", "-lm")
+        run(*cc, *WARN, "-o", d / f"ps_{host}", d / "ps.c", *CORE, "-lm")
         run(*emu, d / f"ps_{host}")
         print(f"paired singles ({host}): {len(checks)} arithmetic and {len(q)} quantized cases")
 
 
-def make_dol(d: Path, opt: str) -> str:
-    """Builds tests/guest.c for the guest; writes guest.dol and symbols.txt, returns the address of its results."""
+def make_dol(d: Path, opt: str, source: str = "guest.c") -> str:
+    """Builds a source of tests/ for the guest; writes guest.dol and symbols.txt, returns the address of its results."""
     run(PPC + "gcc", opt, "-mcpu=750", "-ffreestanding", "-fno-pic", "-no-pie", "-nostdlib", "-static", "-fno-builtin", "-fno-jump-tables",
                 "-Wl,-Ttext=0x80004000", "-Wl,-e,guest_main", "-Wl,--build-id=none", "-o", d / "guest.elf",
-        ROOT / "tests/guest.c", "-lgcc")
+        ROOT / "tests" / source, "-lgcc")
     elf = (d / "guest.elf").read_bytes()
     shoff, = struct.unpack_from(">I", elf, 32)
     num, = struct.unpack_from(">H", elf, 48)
@@ -291,12 +293,82 @@ def test_program(d: Path) -> None:
                                      d / "symbols.txt", "--out", gen, "--per-file", 5).strip())
         for host, (cc, emu) in HOSTS.items():
             exe = d / f"prog_{host}{opt}"
-            run(*cc, *WARN, f"-I{gen}", "-o", exe, *gen.glob("*.c"), ROOT / "runtime/rt_core.c", ROOT / "tests/host.c", "-lm")
+            run(*cc, *WARN, f"-I{gen}", "-o", exe, *gen.glob("*.c"), *CORE, ROOT / "tests/host.c", "-lm")
             got = run(*emu, exe, gen / "image.bin", results)
             if got != want:
                 diff = [(i, g, w) for i, (g, w) in enumerate(zip(got.split(), want.split())) if g != w]
                 raise SystemExit(f"program {opt} on {host} differs: {diff[:10]}")
             print(f"program {opt} ({host}): the same results as the native build")
+
+
+OS_WANT = """start
+workers 2
+a {a}
+b {b}
+again {a}
+slept
+alarms 1
+spinner 777
+read 1
+arg 42
+sum {sum}
+bad read 2
+create 0
+exists 105
+wrote 8
+got 8
+monster
+none 106
+escape 6
+retraces
+end
+"""
+
+
+def worker(n: int) -> int:
+    x, h = float(n), n
+    for i in range(5):
+        x = x * 1.5 + i
+        h = (h * 31 + int(x)) & 0xFFFFFFFF
+    return h
+
+
+def make_disc(d: Path, rng: random.Random) -> int:
+    """An extracted disc with two files, one in a folder; returns the checksum the guest makes of the second's start."""
+    (d / "sys").mkdir(parents=True)
+    (d / "files/dir").mkdir(parents=True)
+    names, data = b"\0dir\0a.bin\0b.bin\0", rng.randbytes(0x1234)  # shorter than the read: zeros follow
+    (d / "files/dir/a.bin").write_bytes(data)
+    (d / "files/b.bin").write_bytes(rng.randbytes(100))
+    fst = struct.pack(">12I", 1 << 24, 0, 4, 1 << 24 | 1, 0, 3, 5, 0x100000 >> 2, len(data), 11, 0x200000 >> 2, 100) + names
+    boot = bytearray(0x440)
+    boot[:6] = b"TEST01"
+    struct.pack_into(">3I", boot, 0x424, 0x80000 >> 2, (len(fst) + 3) >> 2, (len(fst) + 3) >> 2)
+    (d / "sys/boot.bin").write_bytes(boot)
+    (d / "sys/bi2.bin").write_bytes(bytes(0x2000))
+    (d / "sys/fst.bin").write_bytes(fst)
+    s = 0
+    for b in data.ljust(0x1800, b"\0"):
+        s = (s * 33 + b) & 0xFFFFFFFF
+    return s
+
+
+def test_system(d: Path, rng: random.Random) -> None:
+    make_dol(d, "-O2", "os_guest.c")
+    gen, src = d / "os", [ROOT / "runtime" / f"{n}.c" for n in ("rt_os", "rt_ios", "main")]
+    run(sys.executable, ROOT / "recomp/recomp.py", "--dol", d / "guest.dol", "--symbols", d / "symbols.txt", "--out", gen,
+        "--replace", ROOT / "config/replace.txt", "--allow-missing")
+    for host, (cc, emu) in HOSTS.items():
+        disc = d / f"disc_{host}"
+        want = OS_WANT.format(a=worker(1), b=worker(2), sum=make_disc(disc, rng))
+        (disc / "image.bin").write_bytes((gen / "image.bin").read_bytes())
+        exe = d / f"os_{host}"
+        run(*cc, *WARN, f"-I{gen}", "-o", exe, *gen.glob("*.c"), *CORE, *src, "-lpthread", "-lm")
+        out = run(*emu, exe, disc, "60", timeout=90)
+        got = "".join(x + "\n" for x in out.splitlines() if not x.startswith("["))
+        if got != want:
+            raise SystemExit(f"system on {host} differs; the log:\n{out}\nwanted:\n{want}")
+        print(f"system ({host}): threads, sleep, retraces, disc and NAND")
 
 
 def main() -> None:
@@ -306,6 +378,7 @@ def main() -> None:
         test_instructions(d, rng)
         test_paired(d, rng)
         test_program(d)
+        test_system(d, rng)
     print("all passed")
 
 

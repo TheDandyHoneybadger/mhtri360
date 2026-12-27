@@ -21,12 +21,15 @@ extern const RtFunc rt_funcs[];
 extern const uint32_t rt_func_count, rt_entry;
 
 #define RT_SIGN 0x8000000000000000ull
-#ifndef RT_LOOP
-#define RT_LOOP(c) ((void)0) /* on every backward branch: a place to poll from */
-#endif
+/* On every backward branch and write to the MSR: every so often, a look at the clock and at pending interrupts */
+extern int rt_poll_count;
+void rt_poll(Ctx *c);
+#define RT_POLL_EVERY 256
+#define RT_LOOP(c) do { if (__builtin_expect(--rt_poll_count < 0, 0)) rt_poll(c); } while (0)
 
 int rt_init(void);
 int rt_load_image(const char *path);
+void rt_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
 void rt_call(Ctx *c, uint32_t addr);
 _Noreturn void rt_fault(Ctx *c, const char *what, uint32_t addr);
 _Noreturn void rt_unimplemented(Ctx *c, uint32_t pc, uint32_t word);

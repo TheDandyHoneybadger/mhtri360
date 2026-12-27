@@ -150,7 +150,7 @@ def op31(w: int) -> str | None:
     if x10 == 83:
         return f"{r(d)} = c->msr;"
     if x10 == 146:
-        return f"c->msr = {r(d)};"
+        return f"c->msr = {r(d)}; RT_LOOP(c);"
     if x10 == 597:
         return f"rt_lswi(c, {d}, {r(a) if a else '0'}, {b or 32});"
     if x10 == 725:

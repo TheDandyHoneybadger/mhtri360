@@ -1,0 +1,290 @@
+/* Guest threads, interrupts and start-up.
+ *
+ * The SDK's scheduler runs as the game has it; what it can't do in C is change stacks. OSLoadContext is where it
+ * leaves one thread for another, so each guest context that gets loaded has a host thread of its own, and exactly one
+ * of them runs: a switch wakes the other and sleeps. OSSaveContext then has nothing to save, since a thread that is
+ * loaded again goes on by returning from the OSLoadContext it left through, up to the caller the real one returns to.
+ *
+ * Interrupts are taken at polls (RT_LOOP), on the running thread and with a copy of its registers. */
+#include "rt_sys.h"
+#include "funcs.h"
+#include <pthread.h>
+#include <semaphore.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+void guest_OSDisableScheduler(Ctx *c);
+void guest_OSEnableScheduler(Ctx *c);
+void guest___OSReschedule(Ctx *c);
+void guest___OSGetInterruptHandler(Ctx *c);
+void guest_DecrementerExceptionCallback(Ctx *c);
+
+#define HOST_STACK (1024 * 1024)
+#define MSR_EE 0x8000u
+#define CURRENT_CONTEXT 0x800000D4u
+#define CURRENT_THREAD 0x800000E4u
+
+typedef struct Thread {
+    struct Thread *next;
+    uint32_t context;      /* the guest's OSContext; 0 for the first thread until it is saved */
+    uint32_t interrupted;  /* the context an interrupt in progress on this thread will load to return */
+    int ending;            /* its context was cleared: it isn't coming back */
+    sem_t wake;
+    Ctx c;
+} Thread;
+
+static Thread *threads, *current;
+
+static void unlink_thread(Thread *t)
+{
+    for (Thread **p = &threads; *p; p = &(*p)->next)
+        if (*p == t) { *p = t->next; break; }
+}
+
+static Thread *find(uint32_t context)
+{
+    for (Thread *t = threads; t; t = t->next)
+        if (t->context == context && !t->ending) return t;
+    return NULL;
+}
+
+static Thread *new_thread(uint32_t context)
+{
+    Thread *t = calloc(1, sizeof *t);
+    if (!t || sem_init(&t->wake, 0, 0)) { rt_log("[fault] no memory for a thread\n"); exit(72); }
+    t->context = context;
+    t->next = threads;
+    return threads = t;
+}
+
+static void wait_turn(Thread *t)
+{
+    while (sem_wait(&t->wake)) {}
+    if (t->ending) { /* its context was reused or cancelled while it slept */
+        sem_destroy(&t->wake);
+        free(t);
+        pthread_exit(NULL);
+    }
+}
+
+static void *thread_main(void *arg)
+{
+    Thread *t = arg;
+    wait_turn(t);
+    Ctx *c = &t->c;
+    uint32_t k = t->context, pc = rt_r32(k + 0x198);
+    for (int i = 0; i < 32; i++) {
+        c->r[i] = rt_r32(k + 4 * i);
+        c->f[i].u = rt_r64(k + 0x90 + 8 * i);
+        c->ps1[i].u = rt_r64(k + 0x1C8 + 8 * i);
+    }
+    for (int i = 0; i < 8; i++) c->gqr[i] = rt_r32(k + 0x1A4 + 4 * i);
+    rt_mtcrf(c, 255, rt_r32(k + 0x80));
+    uint32_t ret = c->lr = rt_r32(k + 0x84);
+    c->ctr = rt_r32(k + 0x88);
+    rt_mtxer(c, rt_r32(k + 0x8C));
+    c->msr = rt_r32(k + 0x19C);
+    rt_call(c, pc);
+    rt_call(c, ret); /* OSExitThread, which doesn't return */
+    rt_fault(c, "a thread ran past its end", pc);
+}
+
+static void forget(uint32_t context) /* the context starts anew, or is gone */
+{
+    Thread *t = find(context);
+    if (!t) return;
+    t->ending = 1;
+    if (t != current) { unlink_thread(t); sem_post(&t->wake); }
+}
+
+static void switch_to(Thread *t)
+{
+    Thread *from = current;
+    current = t;
+    if (from->ending) {
+        unlink_thread(from);
+        sem_post(&t->wake);
+        sem_destroy(&from->wake);
+        free(from);
+        pthread_exit(NULL);
+    }
+    sem_post(&t->wake);
+    wait_turn(from);
+}
+
+void hle_OSSaveContext(Ctx *c)
+{
+    if (!current->context) current->context = c->r[3];
+    c->r[3] = 0;
+}
+
+void hle_OSLoadContext(Ctx *c)
+{
+    uint32_t k = c->r[3];
+    if (!current->ending && (k == current->context || k == current->interrupted)) return;
+    Thread *t = find(k);
+    if (!t) {
+        pthread_attr_t a;
+        pthread_t id;
+        t = new_thread(k);
+        pthread_attr_init(&a);
+        pthread_attr_setstacksize(&a, HOST_STACK);
+        if (pthread_create(&id, &a, thread_main, t)) rt_fault(c, "no host thread for a context", k);
+        pthread_attr_destroy(&a);
+        pthread_detach(id);
+    }
+    switch_to(t);
+}
+
+void hle_OSInitContext(Ctx *c) { forget(c->r[3]); orig_OSInitContext(c); }
+void hle_OSClearContext(Ctx *c) { forget(c->r[3]); orig_OSClearContext(c); }
+
+static void on_stack(Ctx *c, uint32_t pc, uint32_t sp)
+{
+    uint32_t old = c->r[1];
+    c->r[1] = (sp & ~15u) - 16;
+    rt_w32(c->r[1], 0);
+    rt_call(c, pc);
+    c->r[1] = old;
+}
+void hle_OSSwitchFiber(Ctx *c) { on_stack(c, c->r[3], c->r[4]); }
+void hle_OSSwitchFiberEx(Ctx *c) { on_stack(c, c->r[7], c->r[8]); }
+
+/* ---- interrupts ---- */
+enum { CALLBACKS = 256 };
+static struct { uint32_t fn, a, b; } callbacks[CALLBACKS];
+static unsigned cb_head, cb_tail;
+
+void rt_call_back(uint32_t fn, uint32_t a, uint32_t b)
+{
+    if (!fn) return;
+    if (cb_tail - cb_head == CALLBACKS) { rt_log("[fault] too many callbacks waiting\n"); exit(73); }
+    callbacks[cb_tail % CALLBACKS].fn = fn;
+    callbacks[cb_tail % CALLBACKS].a = a;
+    callbacks[cb_tail++ % CALLBACKS].b = b;
+}
+
+/* kind: a hardware interrupt's number, or one of these */
+enum { DECREMENTER = -1, CALLBACK = -2 };
+
+static void interrupt(Ctx *c, int kind)
+{
+    Ctx saved = *c;
+    Thread *self = current;
+    uint32_t outer = self->interrupted, context = rt_r32(CURRENT_CONTEXT);
+    /* With no current thread the scheduler is waiting for one to be ready. It looks again by itself after the
+     * interrupt; switching from here would leave its wait half done. */
+    int idle = !rt_r32(CURRENT_THREAD);
+    self->interrupted = context;
+    c->msr &= ~MSR_EE;
+    c->r[1] = (c->r[1] - 0x200) & ~15u;
+    rt_w32(c->r[1], saved.r[1]);
+    uint32_t handler = 0;
+    if (kind >= 0) {
+        c->r[3] = (uint32_t)kind;
+        guest___OSGetInterruptHandler(c);
+        handler = c->r[3];
+    }
+    guest_OSDisableScheduler(c);
+    if (kind == DECREMENTER) {
+        if (!idle) guest_OSEnableScheduler(c); /* it does the same around the alarm's handler, and reschedules */
+        c->r[3] = 8;
+        c->r[4] = context;
+        guest_DecrementerExceptionCallback(c);
+        if (idle) guest_OSEnableScheduler(c);
+    } else {
+        if (kind == CALLBACK) {
+            unsigned i = cb_head++ % CALLBACKS;
+            c->r[3] = callbacks[i].a;
+            c->r[4] = callbacks[i].b;
+            rt_call(c, callbacks[i].fn);
+        } else if (handler) {
+            c->r[3] = (uint32_t)kind;
+            c->r[4] = context;
+            rt_call(c, handler);
+        }
+        rt_w32(CURRENT_CONTEXT, context);
+        guest_OSEnableScheduler(c);
+        if (!idle) guest___OSReschedule(c);
+    }
+    rt_w32(CURRENT_CONTEXT, context);
+    self->interrupted = outer;
+    *c = saved;
+}
+
+void rt_poll(Ctx *c)
+{
+    rt_poll_count = RT_POLL_EVERY;
+    if (!(c->msr & MSR_EE)) return;
+    int any = 1;
+    if (rt_dec_due()) interrupt(c, DECREMENTER);
+    else if (cb_head != cb_tail) interrupt(c, CALLBACK);
+    else if (rt_pe_due()) interrupt(c, INT_PE_FINISH);
+    else if (rt_vi_due()) interrupt(c, INT_VI);
+    else any = 0;
+    if (!any && !rt_r32(CURRENT_THREAD) && rt_r32(CURRENT_CONTEXT)) { /* idle: leave the CPU to the host */
+        struct timespec t = {0, 200000};
+        nanosleep(&t, NULL);
+        rt_poll_count = 0;
+    }
+}
+
+/* ---- the rest of the SDK's low level ---- */
+#define NOTHING(name) void hle_##name(Ctx *c) { (void)c; }
+#define ZERO(name) void hle_##name(Ctx *c) { c->r[3] = 0; }
+NOTHING(__OSLoadFPUContext) NOTHING(__OSSaveFPUContext) NOTHING(OSSaveFPUContext) NOTHING(OSSwitchFPUContext)
+NOTHING(BATConfig) NOTHING(__OSInitMemoryProtection) NOTHING(__OSRestoreCodeExecOnMEM1) NOTHING(__OSCacheInit)
+NOTHING(DCEnable) NOTHING(DCInvalidateRange) NOTHING(DCFlushRange) NOTHING(DCStoreRange) NOTHING(DCFlushRangeNoSync)
+NOTHING(DCStoreRangeNoSync) NOTHING(ICInvalidateRange) NOTHING(ICFlashInvalidate) NOTHING(ICEnable)
+NOTHING(__LCEnable) NOTHING(LCEnable) NOTHING(LCDisable) NOTHING(LCQueueWait) ZERO(LCQueueLength)
+NOTHING(__AIClockInit) NOTHING(__OSInitAudioSystem) NOTHING(__OSStopAudioSystem)
+void hle___VISendI2CData(Ctx *c) { c->r[3] = 1; }
+void hle_PPCHalt(Ctx *c) { rt_fault(c, "the game halted", c->lr); }
+
+static void copy_blocks(Ctx *c) /* (to, from, 32-byte blocks; 0 is 128) */
+{
+    uint32_t n = c->r[5] ? c->r[5] * 32 : 4096;
+    for (uint32_t i = 0; i < n; i += 4) rt_w32(c->r[3] + i, rt_r32(c->r[4] + i));
+}
+void hle_LCLoadBlocks(Ctx *c) { copy_blocks(c); }
+void hle_LCStoreBlocks(Ctx *c) { copy_blocks(c); }
+
+static void print(uint32_t p, uint32_t n)
+{
+    while (n--) {
+        char ch = (char)rt_r8(p++);
+        putchar(ch == '\r' ? '\n' : ch);
+    }
+    fflush(stdout);
+}
+void hle___write_console(Ctx *c) { print(c->r[4], rt_r32(c->r[5])); c->r[3] = 0; }
+void hle_WriteUARTN(Ctx *c) { print(c->r[3], c->r[4]); c->r[3] = 0; }
+
+/* ---- start-up ---- */
+static void *first_thread(void *arg)
+{
+    Thread *t = arg;
+    t->c.r[1] = 0x816FFFF0u; /* the game sets its own stack at once */
+    t->c.msr = 0x2032;       /* interrupts off, as the console's loader leaves them */
+    rt_call(&t->c, rt_entry);
+    rt_log("[boot] the game returned\n");
+    exit(0);
+}
+
+int rt_boot(const char *dir)
+{
+    char path[512];
+    pthread_attr_t a;
+    pthread_t id;
+    snprintf(path, sizeof path, "%s/image.bin", dir);
+    if (!rt_init() || !rt_load_image(path)) { rt_log("[boot] can't read %s\n", path); return 1; }
+    if (!rt_disc_open(dir)) return 1;
+    rt_disc_boot_info();
+    rt_log("[boot] %u functions, entry %08X\n", (unsigned)rt_func_count, rt_entry);
+    current = new_thread(0);
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, 4 * HOST_STACK);
+    if (pthread_create(&id, &a, first_thread, current)) return 1;
+    pthread_join(id, NULL);   /* the game's first thread may end while others go on */
+    for (;;) { struct timespec t = {1, 0}; nanosleep(&t, NULL); }
+}

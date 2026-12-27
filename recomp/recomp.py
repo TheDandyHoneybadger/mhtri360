@@ -20,8 +20,8 @@ from emit import bits, branch_target, condition, simple
 
 
 class Program:
-    def __init__(self, dol: dolfile.Dol, funcs: list[symbols.Function], replaced: set[str]):
-        self.dol, self.funcs, self.replaced = dol, [], replaced
+    def __init__(self, dol: dolfile.Dol, funcs: list[symbols.Function], replaced: set[str], exported: set[str]):
+        self.dol, self.funcs, self.replaced, self.exported = dol, [], replaced, exported
         self.code: dict[int, tuple[int, ...]] = {}
         for i, f in enumerate(funcs):
             end = min(f.end, funcs[i + 1].addr) if i + 1 < len(funcs) else f.end
@@ -83,7 +83,7 @@ class Program:
         name, words = self.names[start], self.code[start]
         title = f"/* {name}{f' + 0x{entry - start:X}' if entry != start else ''} */\nvoid f_{entry:08X}(Ctx *c)\n{{\n"
         if name in self.replaced and entry == start:
-            return f"{title}    hle_{name}(c);\n}}\n"
+            title += f"    hle_{name}(c);\n}}\nvoid orig_{name}(Ctx *c)\n{{\n"
         end = start + 4 * len(words)
         inner = sorted(self.inner.get(start, ()))
         has_bctr = any(w >> 26 == 19 and bits(w, 21, 30) == 528 and not w & 1 for w in words)
@@ -139,16 +139,26 @@ class Program:
         return s.replace("PC", f"0x{pc:08X}u") if op in (3, 31) else s
 
 
+def exports(p: Program) -> str:
+    """guest_NAME for each name asked for; orig_NAME too, when a replaced function isn't in the game."""
+    at = {n: a for a, n in p.names.items()}
+    out = []
+    for n in sorted(p.exported):
+        out.append(f"void guest_{n}(Ctx *c) {{ " + (p.call(at[n]) if n in at else f'rt_fault(c, "{n} is missing", 0);') + " }\n")
+    out += [f"void orig_{n}(Ctx *c) {{ (void)c; }}\n" for n in sorted(p.replaced - set(at))]
+    return "".join(out)
+
+
 def generate(p: Program, out: Path, per_file: int) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     for old in out.glob("code_*.c"):
         old.unlink()
     entries = sorted(set(p.code) | set(p.entries))
     head = '/* Generated from the game: do not distribute. */\n#include "funcs.h"\n\n'
-    hle = sorted(n for n in set(p.names.values()) & p.replaced)
+    hle = sorted(set(p.names.values()) & p.replaced)
     (out / "funcs.h").write_text(
         '#pragma once\n#include "ppc_rt.h"\n' + "".join(f"void f_{e:08X}(Ctx *c);\n" for e in entries)
-        + "".join(f"void hle_{n}(Ctx *c);\n" for n in hle))
+        + "".join(f"void hle_{n}(Ctx *c);\nvoid orig_{n}(Ctx *c);\n" for n in hle))
     files = 0
     for i in range(0, len(entries), per_file):
         body = "\n".join(p.function(e) for e in entries[i:i + per_file])
@@ -156,7 +166,8 @@ def generate(p: Program, out: Path, per_file: int) -> dict:
         files += 1
     (out / "table.c").write_text(
         head + f"const uint32_t rt_entry = 0x{p.dol.entry:08X}u;\nconst uint32_t rt_func_count = {len(entries)};\n"
-        "const RtFunc rt_funcs[] = {\n" + "".join(f"    {{0x{e:08X}u, f_{e:08X}}},\n" for e in entries) + "};\n")
+        "const RtFunc rt_funcs[] = {\n" + "".join(f"    {{0x{e:08X}u, f_{e:08X}}},\n" for e in entries) + "};\n\n"
+        "/* the game's functions that the host calls */\n" + exports(p))
     # image.bin: {address, size, bytes} for each section, ended by a zero size
     with (out / "image.bin").open("wb") as fh:
         for s in p.dol.sections:
@@ -177,7 +188,9 @@ def main() -> None:
     ap.add_argument("--symbols", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--sha1", help="stop unless the DOL has this SHA-1")
-    ap.add_argument("--replace", type=Path, help="names of functions the host implements, one a line, # comments")
+    ap.add_argument("--replace", type=Path, help="names of functions the host implements, one a line, # comments; "
+                    "@name: one of the game's that the host calls")
+    ap.add_argument("--allow-missing", action="store_true", help="go on when --replace names an absent function")
     ap.add_argument("--per-file", type=int, default=200)
     a = ap.parse_args()
     blob = a.dol.read_bytes()
@@ -185,9 +198,11 @@ def main() -> None:
     if a.sha1 and digest != a.sha1.lower():
         raise SystemExit(f"{a.dol}: SHA-1 is {digest}, expected {a.sha1}")
     lines = a.replace.read_text().splitlines() if a.replace else []
-    replaced = {n for n in (line.split("#")[0].strip() for line in lines) if n}
-    p = Program(dolfile.read(blob), symbols.parse(a.symbols.read_text()), replaced)
-    if absent := replaced - set(p.names.values()):
+    names = {n for n in (line.split("#")[0].strip() for line in lines) if n}
+    exported = {n[1:] for n in names if n[0] == "@"}
+    replaced = {n for n in names if n[0] != "@"}
+    p = Program(dolfile.read(blob), symbols.parse(a.symbols.read_text()), replaced, exported)
+    if (absent := (replaced | exported) - set(p.names.values())) and not a.allow_missing:
         raise SystemExit(f"--replace names functions that aren't in the symbols: {', '.join(sorted(absent))}")
     report = generate(p, a.out, a.per_file)
     (a.out / "report.json").write_text(json.dumps(report, indent=2))

@@ -11,3 +11,4 @@
 *.xex
 image.bin
 __pycache__/
+/saida_xbox360/

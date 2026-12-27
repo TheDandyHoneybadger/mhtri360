@@ -9,34 +9,36 @@ Recompilador estático para rodar, no Xbox 360 (RGH/JTAG), a **sua própria cóp
 
 ## Estado
 
-O jogo **ainda não roda**. Pronto: a tradução da CPU, testada sem arquivos do jogo.
+O jogo **ainda não aparece na tela**: não há gráficos nem som. Hoje o resultado serve para ver até onde o boot chega.
 
-- [x] Leitor de DOL e do mapa de símbolos do decomp
-- [x] Broadway → C: inteiros, ponto flutuante, *paired singles*, tabelas de `switch`
-- [x] Testes contra o PowerPC do qemu
+- [x] CPU: Broadway → C, com testes contra o PowerPC do qemu
+- [x] Sistema: threads, interrupções, tempo, disco e NAND (testado com um programa próprio, não com o jogo)
+- [x] Do `.wbfs` à pasta pronta com um `.bat`
 - [ ] Recompilar o `main.dol` real e tratar o que aparecer
-- [ ] Sistema: threads, memória, disco, tempo (no lugar do SDK do Wii)
 - [ ] Boot até o `main` do jogo
 - [ ] Gráficos: GX → Xenos (vértices, texturas, TEV)
 - [ ] Áudio, controles, saves
-- [ ] `.xex` com o [xsdk](https://github.com/xenosworks/xsdk)
 
-## Uso
+## Uso (Windows)
 
-O decomp ([InusualZ/mhtri-decomp](https://github.com/InusualZ/mhtri-decomp)) entra só como mapa: nomes, endereços e
-tamanhos das funções, lidos de um clone seu.
+1. Baixe este repositório e extraia em uma pasta com uns 10 GB livres.
+2. Arraste o seu `.wbfs` (também serve `.iso` ou `.rvz`) em cima do `mhtri360.bat`.
+3. O resultado sai em `saida_xbox360`. Copie a pasta inteira para o HDD do console e abra o `mhtri360.xex`.
+
+O `.bat` usa o WSL e instala o Debian se faltar. Na primeira vez ele compila o GCC do
+[xsdk](https://github.com/xenosworks/xsdk), o que leva de 30 a 90 minutos; depois, só refaz o que mudou.
+
+`saida_xbox360/diagnostico.txt` traz o relatório da recompilação e o log de 60 segundos no PC. É o arquivo a enviar
+quando algo falhar. O resto da pasta contém o seu jogo: não envie nem distribua.
+
+No Linux:
 
 ```bash
-git clone --depth 1 https://github.com/InusualZ/mhtri-decomp external/mhtri-decomp
+tools/build_all.sh jogo.wbfs saida_xbox360
 ```
 
-Coloque o executável do seu disco em `orig/RMHE08/sys/main.dol` e rode:
-
-```bash
-python3 recomp/recomp.py --dol orig/RMHE08/sys/main.dol --sha1 bf4850739478caaedfe675949eb7c28595a7fde9 --symbols external/mhtri-decomp/config/RMHE08/symbols.txt --out build/gen
-```
-
-`build/gen/report.json` lista o que foi coberto, as instruções sem tradução e os desvios para endereços desconhecidos.
+O disco é aberto pelo [nodtool](https://github.com/encounter/nod). Do decomp
+([InusualZ/mhtri-decomp](https://github.com/InusualZ/mhtri-decomp)) entram só nomes, endereços e tamanhos das funções.
 
 ## Testes
 
@@ -51,12 +53,17 @@ python3 tests/run_tests.py
 - Cada função do jogo vira `void f_XXXXXXXX(Ctx *c)`; o estado da CPU fica em `Ctx` (`runtime/ppc_rt.h`).
 - MEM1 e MEM2 ficam em um bloco de 96 MB. Registradores de hardware e *locked cache* vão para um caminho à parte.
 - `bctr` vira `switch`: os alvos são as palavras das seções de dados que apontam para dentro da função.
-- `--replace arquivo.txt` troca funções por versões do host (`hle_<nome>`). É assim que o SDK do Wii será substituído.
-- Instrução sem tradução ou acesso a hardware para com uma mensagem, em vez de seguir com um valor errado.
+- `--replace arquivo.txt` troca funções por versões do host (`hle_<nome>`); a original continua como `orig_<nome>`.
+- O escalonador, os mutexes, os alarmes e a fila do disco são os do próprio jogo, recompilados. O host troca só o que
+  toca o hardware (`config/replace.txt`): contextos, interrupções, tempo e as chamadas ao IOS.
+- Cada thread do jogo tem uma thread do host, e só uma roda por vez (`runtime/rt_os.c`).
+- O disco é a pasta extraída, e a NAND é a pasta `nand` ao lado dela (`runtime/rt_ios.c`).
+- Instrução sem tradução para com uma mensagem. O primeiro uso de cada registrador de hardware vai para o log.
 
 ## Limites conhecidos
 
 - `fres`, `frsqrte` e as versões *paired* dão o valor exato, não a estimativa de 12 bits do Wii.
 - Formas que registram overflow (`addo`...) e ponto flutuante com `.` não são traduzidas.
-- Não há threads nem interrupções: cada uma virá com a camada de sistema.
+- Os registradores de hardware só guardam o que é escrito, salvo os poucos em que o código espera.
+- Controles, rede e áudio não têm dispositivo: o jogo recebe "não existe".
 - Os registradores ficam na memória; mantê-los em variáveis locais é o próximo ganho de desempenho.

@@ -1,11 +1,23 @@
 /* Guest memory, calls by address and the slow paths of ppc_rt.h. */
 #include "ppc_rt.h"
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 uint8_t *rt_mem;
-static uint8_t locked_cache[0x4000]; /* 0xE0000000 */
-static uint32_t sprs[1024];
+int rt_poll_count = RT_POLL_EVERY;
+
+/* Without the system layer (the recompiler's tests) there is nothing to poll */
+__attribute__((weak)) void rt_poll(Ctx *c) { (void)c; rt_poll_count = RT_POLL_EVERY; }
+
+void rt_log(const char *format, ...)
+{
+    va_list ap;
+    va_start(ap, format);
+    vprintf(format, ap);
+    va_end(ap);
+    fflush(stdout);
+}
 
 int rt_init(void)
 {
@@ -44,41 +56,24 @@ void rt_call(Ctx *c, uint32_t addr)
 
 void rt_fault(Ctx *c, const char *what, uint32_t addr)
 {
-    fprintf(stderr, "[fault] %s: %08X (lr %08X, r1 %08X, r3 %08X)\n", what, addr, c->lr, c->r[1], c->r[3]);
+    rt_log("[fault] %s: %08X (lr %08X, r1 %08X, r3 %08X)\n", what, addr, c->lr, c->r[1], c->r[3]);
+    /* the callers, by the stack's back chain: r1 points to the caller's frame, whose second word is a return address */
+    uint32_t sp = c->r[1];
+    for (int i = 0; i < 16 && rt_is_ram(sp) && sp >= 0x80000000u && !(sp & 3); i++) {
+        sp = rt_r32(sp);
+        if (!sp || !rt_is_ram(sp)) break;
+        rt_log("[fault]   called from %08X\n", rt_r32(sp + 4));
+    }
     exit(70);
 }
 
 void rt_unimplemented(Ctx *c, uint32_t pc, uint32_t word)
 {
-    fprintf(stderr, "[fault] instruction %08X is not translated\n", word);
+    rt_log("[fault] instruction %08X is not translated\n", word);
     rt_fault(c, "not translated", pc);
 }
 
 void rt_syscall(Ctx *c) { (void)c; } /* the SDK's `sc` only orders memory */
-uint32_t rt_mfspr(Ctx *c, int n) { (void)c; return sprs[n & 1023]; }
-void rt_mtspr(Ctx *c, int n, uint32_t v) { (void)c; sprs[n & 1023] = v; }
-
-/* Hardware registers have no implementation yet: the first use of each kind should stop, not go on with zeros. */
-static uint8_t *io_ptr(uint32_t addr, int size)
-{
-    uint32_t off = addr - 0xE0000000u;
-    if (off <= sizeof locked_cache - (uint32_t)size) return locked_cache + off;
-    fprintf(stderr, "[fault] hardware access at %08X\n", addr);
-    exit(71);
-}
-uint64_t rt_io_read(uint32_t addr, int size)
-{
-    const uint8_t *p = io_ptr(addr, size);
-    uint64_t v = 0;
-    while (size--) v = v << 8 | *p++;
-    return v;
-}
-void rt_io_write(uint32_t addr, uint64_t v, int size)
-{
-    uint8_t *p = io_ptr(addr, size);
-    while (size--) { p[size] = (uint8_t)v; v >>= 8; }
-}
-
 static int scale_exp(int s) { return s >= 32 ? s - 64 : s; }
 
 double rt_dequantize(uint32_t ea, int type, int scale)
