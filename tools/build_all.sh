@@ -84,6 +84,11 @@ checkout "$XSDK" https://github.com/xenosworks/xsdk "$XSDK_REV"
 if [ ! -x "$XGCC/bin/powerpc-xsdk-elf-g++" ]; then
 	TW="$HOME/xsdk-gcc-work"
 	rm -rf "$TW/build/gcc"   # uma etapa interrompida no meio nao recomeca limpa
+	# Os fontes antes, com novas tentativas: o script do xsdk para na primeira queda de conexao (e confere os SHA-256)
+	mkdir -p "$TW/src"
+	grep -oE 'https://[^ ]+\.tar\.(xz|gz)' <(sed -e "$(sed -nE 's/^(BINUTILS|GCC|NEWLIB)=(.*)/s|\\$\1|\2|g/p' "$XSDK/tools/toolchain/build.sh")" "$XSDK/tools/toolchain/build.sh") |
+		xargs -P 3 -I{} sh -c 'f="$1/${2##*/}"; [ -f "$f" ] || { curl -fsSL --retry 8 --retry-all-errors --retry-delay 5 -C - -o "$f.part" "$2" && mv "$f.part" "$f"; }' _ "$TW/src" {} ||
+		die "nao consegui baixar os fontes da toolchain; rode de novo"
 	MEMJ=$(awk '/MemAvailable/ {printf "%d", $2 / 1500000}' /proc/meminfo)   # ~1,5 GB por processo
 	TJOBS=$JOBS
 	if [ "$MEMJ" -ge 1 ] && [ "$MEMJ" -lt "$TJOBS" ]; then TJOBS=$MEMJ; fi
