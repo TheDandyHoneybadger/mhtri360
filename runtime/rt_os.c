@@ -7,6 +7,7 @@
  *
  * Interrupts are taken at polls (RT_LOOP), on the running thread and with a copy of its registers. */
 #include "gx.h"
+#include "rt_audio.h"
 #include "funcs.h"
 #include <pthread.h>
 #include <semaphore.h>
@@ -282,6 +283,7 @@ void hle_WriteUARTN(Ctx *c) { print(c->r[3], c->r[4]); c->r[3] = 0; }
 static void report(void)
 {
     gx_report();
+    audio_report();
     rt_log("[state] %u retraces; the current thread is %08X\n", (unsigned)rt_retraces, rt_r32(CURRENT_THREAD));
     for (Thread *t = threads; t; t = t->next) {
         uint32_t k = t->context;

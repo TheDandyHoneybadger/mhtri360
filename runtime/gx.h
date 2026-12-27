@@ -126,3 +126,4 @@ void gx_publish(void);                   /* lets the renderer see what was writt
 int gx_finished(void);                   /* takes the end-of-frame interrupt */
 int gx_token(uint16_t *token);           /* takes the token interrupt, and its value */
 void gx_report(void);
+void audio_report(void);                 /* rt_audio.c */

@@ -215,9 +215,30 @@ void guest_main(void)
     send(0x80F3D001); send(0x30);
     wait_for(4);
     say_num("task ", last_mail - 0xDCD10000);
-    send(0xBABE0080); send(0x80100000);
-    wait_for(4);
+    static u16 voice_[0xA0] __attribute__((aligned(32))), list[32] __attribute__((aligned(32))), none[60] __attribute__((aligned(32)));
+    static short wave[64] __attribute__((aligned(32)));
+    static u32 surround[288] __attribute__((aligned(32)));
+    static short out[192] __attribute__((aligned(32)));
+    u32 from = ((u32)wave & 0x3FFFFFFF) / 2;
+    for (int i = 0; i < 64; i++) wave[i] = (short)(i < 32 ? i * 600 : (64 - i) * 600);   /* a 500 Hz triangle, for ever */
+    voice_[4] = 1; voice_[7] = 3; voice_[8] = 1; voice_[10] = 0x8000; voice_[12] = 0x4000; voice_[53] = 0x8000;
+    voice_[55] = 1; voice_[56] = 0x0A; voice_[57] = voice_[61] = (u16)(from >> 16); voice_[58] = voice_[62] = (u16)from;
+    voice_[59] = (u16)((from + 63) >> 16); voice_[60] = (u16)(from + 63); voice_[79] = 0x800; voice_[83] = 1;
+    u32 l = 0;
+#define ADDRESS(a) (list[l++] = (u16)((u32)(a) >> 16), list[l++] = (u16)(u32)(a))
+    list[l++] = 0; ADDRESS(none); list[l++] = 1; ADDRESS(surround); list[l++] = 4; ADDRESS(voice_);
+    list[l++] = 11; list[l++] = 0x8000; ADDRESS(surround); ADDRESS(out); list[l++] = 14;
+    for (int i = 0; i < 2; i++) {
+        send(0xBABE0000 | 32); send((u32)list);
+        wait_for(4);
+    }
     say_num("mixed ", last_mail - 0xDCD10000);
+    int top = 0;
+    for (int i = 1; i < 192; i += 2) if (out[i] > top) top = out[i];
+    say_num("left ", (u32)top);
+    for (top = 0, l = 0; l < 192; l += 2) if (out[l] > top) top = out[l];
+    say_num("right ", (u32)top);
+    DSP(0x30) = (u16)((u32)out >> 16); DSP(0x32) = (u16)(u32)out;
     t = now();
     DSP(0x36) = 0x8000 | 12;          /* 96 samples: 3 ms at 32 kHz */
     while (buffers < 21) wait_for(5);

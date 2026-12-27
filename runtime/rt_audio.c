@@ -1,0 +1,215 @@
+/* Sound around the mixer: a thread that runs the DSP's command lists, and the way out. On the console the game's 32 kHz
+ * goes to the speakers at 48 kHz from a thread of its own; on a PC MHTRI360_SHOTS=<folder> keeps the first minute of
+ * sound there in som.wav. */
+#include "rt_audio.h"
+#include <pthread.h>
+#include <stdio.h>
+#include <time.h>
+#ifdef MHTRI360_XENON
+#include <xsdk/audio.h>
+#include <xsdk/thread.h>
+#endif
+
+#define LOAD(v) __atomic_load_n(&(v), __ATOMIC_ACQUIRE)
+#define STORE(v, x) __atomic_store_n(&(v), (x), __ATOMIC_RELEASE)
+
+/* ---- the mixer's thread ---- */
+enum { MAX_LIST = 512 };
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
+static uint16_t list[MAX_LIST];
+static uint32_t list_words;
+static int busy, threaded;      /* busy: from audio_mix until the list is done */
+static struct { uint32_t mixes, voices, most, us, longest; } count;
+static uint32_t loudest, played, gaps;
+
+static uint64_t now_us(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000;
+}
+static void mix_now(void)
+{
+    static int told;
+    uint64_t t = now_us();
+    int n = ax_run(list, list_words);
+    uint32_t us = (uint32_t)(now_us() - t);
+    if (n < 0) {
+        if (!told) rt_log("[sound] command %d in a list isn't known\n", -1 - n);
+        told = 1;
+        n = 0;
+    }
+    count.mixes++;
+    count.voices += (uint32_t)n;
+    count.us += us;
+    if ((uint32_t)n > count.most) count.most = (uint32_t)n;
+    if (us > count.longest) count.longest = us;
+}
+static void *mixer(void *arg)
+{
+    (void)arg;
+#ifdef MHTRI360_XENON
+    (void)xsdk_thread_move(4); /* the third core: the game has the first and the renderer the second */
+#endif
+    for (;;) {
+        pthread_mutex_lock(&lock);
+        while (!busy) pthread_cond_wait(&wake, &lock);
+        pthread_mutex_unlock(&lock);
+        mix_now();
+        STORE(busy, 0);
+    }
+    return NULL;
+}
+static int start(void *(*run)(void *))
+{
+    pthread_attr_t a;
+    pthread_t id;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, 256 * 1024);
+    int ok = !pthread_create(&id, &a, run, NULL);
+    if (ok) pthread_detach(id);
+    return ok;
+}
+
+int audio_mixed(void) { return !LOAD(busy); }
+
+void audio_mix(uint32_t from, uint32_t words)
+{
+    if (!threaded) threaded = start(mixer) ? 1 : -1;
+    while (!audio_mixed()) { struct timespec t = {0, 100000}; nanosleep(&t, NULL); } /* the game waits for the last one: not usual */
+    from &= 0x3FFFFFFF;
+    list_words = words < MAX_LIST ? words : MAX_LIST;
+    if (!rt_range(from, list_words * 2)) { rt_log("[sound] a list at %08X, outside memory\n", (unsigned)from); return; }
+    for (uint32_t i = 0; i < list_words; i++) list[i] = rt_r16(from + i * 2);
+    if (threaded < 0) { mix_now(); return; }
+    pthread_mutex_lock(&lock);
+    busy = 1;
+    pthread_cond_signal(&wake);
+    pthread_mutex_unlock(&lock);
+}
+
+/* ---- the way out ---- */
+#ifdef MHTRI360_XENON
+enum { QUEUE = 8192, AHEAD = 1536 };   /* stereo samples; 48 ms kept ready */
+static int16_t queue[QUEUE][2];
+static uint32_t in, out;
+
+static void *speakers(void *arg)
+{
+    static const int back = 3;         /* the resampler looks at four samples */
+    uint32_t pos = 0;                  /* 16 bits of fraction */
+    int filling = 1;
+    (void)arg;
+    (void)xsdk_thread_move(5);
+    NTSTATUS s = xsdk_audio_open(0);
+    if (s < 0) { rt_log("[sound] can't open the speakers: %08X\n", (unsigned)s); return NULL; }
+    for (;;) {
+        float *f;
+        s = xsdk_audio_next_frame(1000, &f);
+        if (s == STATUS_IO_TIMEOUT) continue;
+        if (s < 0) return NULL;
+        memset(f, 0, XSDK_AUDIO_FRAME_FLOATS * sizeof *f);
+        uint32_t rd = out, have = LOAD(in) - rd;
+        if (filling && have >= AHEAD) filling = 0;
+        /* Two samples in for three out, a hair faster or slower to keep the queue where it should be */
+        uint32_t step = 43691 + (have > AHEAD + 512 ? 150 : have < AHEAD - 512 ? (uint32_t)-150 : 0);
+        for (int i = 0; i < XSDK_AUDIO_FRAME_SAMPLES && !filling; i++) {
+            if (have <= (uint32_t)back + 1) { filling = 1; gaps++; break; }
+            const int16_t *a = queue[rd % QUEUE], *b = queue[(rd + 1) % QUEUE], *c = queue[(rd + 2) % QUEUE], *d = queue[(rd + 3) % QUEUE];
+            float x = (float)pos * (1.f / 65536);
+            for (int ch = 0; ch < 2; ch++) { /* a cubic through the four */
+                float p = a[ch], q = b[ch], r = c[ch], t = d[ch];
+                float v = q + .5f * x * (r - p + x * (2 * p - 5 * q + 4 * r - t + x * (3 * (q - r) + t - p)));
+                f[(ch ? XSDK_AUDIO_FRONT_LEFT : XSDK_AUDIO_FRONT_RIGHT) * XSDK_AUDIO_FRAME_SAMPLES + i] = v * (1.f / 32768);
+            }
+            pos += step;
+            rd += pos >> 16;
+            have -= pos >> 16;
+            pos &= 0xFFFF;
+        }
+        STORE(out, rd);
+        xsdk_audio_queue_frame();
+    }
+}
+static void send(const uint16_t *s, uint32_t n)
+{
+    static int started;
+    if (!started) started = start(speakers) ? 1 : -1;
+    uint32_t w = in;
+    if (started < 0 || QUEUE - (w - LOAD(out)) < n) return;
+    for (uint32_t i = 0; i < n; i++, w++) { queue[w % QUEUE][0] = (int16_t)RT_BE(16, s[i * 2]); queue[w % QUEUE][1] = (int16_t)RT_BE(16, s[i * 2 + 1]); }
+    STORE(in, w);
+}
+#else
+static void send(const uint16_t *s, uint32_t n)
+{
+    enum { MOST = 60 * 32000 };
+    static FILE *f;
+    static uint32_t written;
+    static int tried;
+    if (!tried) {
+        const char *folder = getenv("MHTRI360_SHOTS");
+        char path[1024];
+        tried = 1;
+        if (folder && snprintf(path, sizeof path, "%s/som.wav", folder) < (int)sizeof path) f = fopen(path, "wb");
+    }
+    if (!f || (!written && !loudest) || written >= MOST) return; /* from the first sound on */
+    uint8_t block[1024];
+    for (uint32_t i = 0; i < n;) {
+        uint32_t k = 0;
+        for (; k < sizeof block && i < n; k += 4, i++) { /* left first, low bytes first */
+            const uint8_t *r = (const uint8_t *)(s + i * 2), *l = r + 2;
+            block[k] = l[1]; block[k + 1] = l[0]; block[k + 2] = r[1]; block[k + 3] = r[0];
+        }
+        if (!written) fseek(f, 44, SEEK_SET);
+        fwrite(block, 1, k, f);
+        written += k / 4;
+    }
+    if (written % 8000 < n || written >= MOST) { /* the header says what is there so far: the run may end at any time */
+        uint32_t bytes = written * 4, words[11] = {0x46464952, bytes + 36, 0x45564157, 0x20746D66, 16, 2 << 16 | 1, 32000, 128000, 16 << 16 | 4, 0x61746164, bytes};
+        uint8_t head[44];
+        for (int i = 0; i < 44; i++) head[i] = (uint8_t)(words[i / 4] >> (i % 4 * 8));
+        fseek(f, 0, SEEK_SET);
+        fwrite(head, 1, 44, f);
+        fseek(f, 0, SEEK_END);
+        fflush(f);
+    }
+}
+#endif
+
+void audio_play(uint32_t samples, uint32_t bytes)
+{
+    samples &= 0x3FFFFFFF;
+    if (!bytes || !rt_range(samples, bytes)) return;
+    const uint16_t *s = (const uint16_t *)rt_ptr(samples);
+    for (uint32_t i = 0; i < bytes / 2; i++) {
+        int v = (int16_t)RT_BE(16, s[i]);
+        uint32_t a = (uint32_t)(v < 0 ? -v : v);
+        if (a > loudest) { if (!loudest) rt_log("[sound] the first sound\n"); loudest = a; }
+    }
+    played += bytes / 4;
+    send(s, bytes / 4);
+}
+
+void audio_report(void)
+{
+    if (!count.mixes) return;
+    rt_log("[sound] %u mixes of %u voices, at most %u; %u us each, at most %u; %u samples out, the loudest %u; %u gaps\n",
+           (unsigned)count.mixes, (unsigned)(count.voices / count.mixes), (unsigned)count.most, (unsigned)(count.us / count.mixes),
+           (unsigned)count.longest, (unsigned)played, (unsigned)loudest, (unsigned)gaps);
+#ifdef MHTRI360_XENON
+    static XsdkAudioStats old;
+    XsdkAudioStats now;
+    static uint64_t then;
+    uint64_t t = now_us();
+    xsdk_audio_stats(&now);
+    if (then) rt_log("[sound] the speakers took %u pieces in %u ms, 187.5/s expected, %u of them silent; %u samples wait\n", (unsigned)(now.played + now.silent - old.played - old.silent),
+                     (unsigned)((t - then) / 1000), (unsigned)(now.silent - old.silent), (unsigned)(LOAD(in) - LOAD(out)));
+    old = now;
+    then = t;
+#endif
+    memset(&count, 0, sizeof count);
+    played = gaps = 0;
+    loudest = loudest ? 1 : 0;
+}

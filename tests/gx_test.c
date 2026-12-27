@@ -9,6 +9,7 @@
 #include <GL/glext.h>
 #include <stdarg.h>
 #include <stdio.h>
+void audio_report(void) {}
 
 uint8_t *rt_mem;
 uint64_t rt_io_read(uint32_t a, int n) { (void)a; (void)n; abort(); }

@@ -1,6 +1,7 @@
 /* Time and hardware registers.
  * Registers are plain storage, apart from the few that code waits on. The first use of each is in the log. */
 #include "gx.h"
+#include "rt_audio.h"
 #include <stdlib.h>
 #include <time.h>
 
@@ -83,9 +84,8 @@ int rt_vi_due(void)
 int rt_token_due(void) { return gx_token(&pe_token); }
 
 /* ---- audio: the DSP and the output's DMA ----
- * The DSP answers the SDK's task protocol and takes the mixer's command lists, but mixes nothing yet: silence, at the
- * pace the game expects. */
-enum { DSP_CSR = 0x500A, AI_LEN = 0x5036, MAILS = 8 };
+ * The DSP answers the SDK's task protocol; the mixer's command lists run in rt_audio.c. */
+enum { DSP_CSR = 0x500A, AI_ADDR = 0x5030, AI_LEN = 0x5036, MAILS = 8 };
 static struct { uint32_t mail; uint64_t at; int raised; } mails[MAILS];
 static unsigned mail_head, mail_tail;
 static uint32_t mail_hi;
@@ -100,7 +100,11 @@ static void dsp_send(uint32_t mail, uint32_t delay_us)
     mails[mail_tail % MAILS].raised = 0;
     mails[mail_tail++ % MAILS].at = rt_time_base() + delay_us * (TB_HZ / 1000000);
 }
-static int dsp_ready(void) { return mail_head != mail_tail && rt_time_base() >= mails[mail_head % MAILS].at; }
+static int dsp_ready(void)
+{
+    return mail_head != mail_tail && rt_time_base() >= mails[mail_head % MAILS].at
+        && (mails[mail_head % MAILS].mail != 0xDCD10002u || audio_mixed()); /* "the list is done" waits for the mixer */
+}
 
 static void dsp_receive(uint32_t mail)
 {
@@ -111,7 +115,7 @@ static void dsp_receive(uint32_t mail)
         return;
     }
     if (before == 0x80F3D001u) { dsp_running = 1; dsp_send(0xDCD10000u, 20); }             /* the first task starts */
-    else if ((before & 0xFFFF0000u) == 0xBABE0000u) { dsp_send(0xDCD10002u, 500); dsp_last = 0; } /* a frame is mixed */
+    else if ((before & 0xFFFF0000u) == 0xBABE0000u) { audio_mix(mail, before & 0xFFFF); dsp_send(0xDCD10002u, 200); dsp_last = 0; }
     else if (mail == 0xCDD10001u) dsp_expect = -10;
     else if (mail == 0xCDD10002u) dsp_running = 0;
 }
@@ -133,6 +137,7 @@ int rt_ai_due(void)
     if (now < next_ai || !(get(0, DSP_CSR, 2) & 0x10)) return 0;
     next_ai = now - next_ai > 4 * period ? now + period : next_ai + period;
     put(0, DSP_CSR, get(0, DSP_CSR, 2) | 0x08, 2);
+    audio_play(get(0, AI_ADDR, 4), (len & 0x7FFF) * 32); /* the block that starts now; the interrupt asks for the next one */
     return 1;
 }
 

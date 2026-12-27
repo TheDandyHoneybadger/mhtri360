@@ -9,19 +9,19 @@ Recompilador estático para rodar, no Xbox 360 (RGH/JTAG), a **sua própria cóp
 
 ## Estado
 
-O renderizador e o controle existem e passam nos testes com programas próprios. Falta ver o que o jogo desenha com eles.
-Ainda não há som.
+O renderizador, o som e o controle existem e passam nos testes com programas próprios. Falta conferi-los com o jogo.
 
 - [x] CPU: Broadway → C, com testes contra o PowerPC do qemu
 - [x] Sistema: threads, interrupções, tempo, disco e NAND (testado com um programa próprio, não com o jogo)
 - [x] Do `.wbfs` à pasta pronta com um `.bat`
 - [x] Recompilar o `main.dol` real: no console, o SDK do Wii inicia (OS, NAND, disco, vídeo)
 - [x] Recompilar os módulos `.rso` que o jogo carrega do disco (testado com um módulo próprio)
-- [ ] Boot até o `main` do jogo
+- [x] Boot até o `main` do jogo, que chega ao vídeo de abertura no teste do PC
 - [x] Gráficos na GPU: GX → Xenos (vértices, luzes, texturas, TEV), testados no PC com OpenGL
 - [x] Controle do Xbox 360 como Classic Controller
-- [ ] Gráficos do jogo conferidos no console
-- [ ] Áudio, saves
+- [x] Som: mixer do Wii em uma thread própria, 32 kHz → 48 kHz (testado com um programa próprio)
+- [ ] Gráficos e som do jogo conferidos no console
+- [ ] Saves
 
 ## Uso (Windows)
 
@@ -33,7 +33,7 @@ O `.bat` usa o WSL e instala o Debian se faltar. Na primeira vez ele compila o G
 [xsdk](https://github.com/xenosworks/xsdk), o que leva de 30 a 90 minutos; depois, só refaz o que mudou.
 
 `saida_xbox360/diagnostico.txt` traz o relatório da recompilação e o log de 90 segundos no PC, e `capturas` traz imagens
-do que o jogo desenhou nesse teste. São os arquivos a enviar quando algo falhar. O resto da pasta contém o seu jogo: não
+do que o jogo desenhou nesse teste e, em `som.wav`, o primeiro minuto de som. São os arquivos a enviar quando algo falhar. O resto da pasta contém o seu jogo: não
 envie nem distribua.
 
 Botões, pela posição: A do controle = B do Classic Controller, B = A, X = Y, Y = X, LB/RB = L/R, LT/RT = ZL/ZR,
@@ -72,12 +72,14 @@ python3 tests/run_tests.py
   lists*. `gx_shader.c` escreve em SPIR-V um shader para cada combinação de luzes, coordenadas e TEV, e no console o xsdk
   o compila na primeira vez que aparece. `gpu_xenos.c` desenha em 1280x720 na GPU do Xbox 360; `gpu_gl.c` faz o mesmo no
   PC, para testes e capturas. Não há renderização por software no console.
+- Som: a biblioteca AX do jogo manda ao DSP uma lista de comandos a cada 3 ms. `runtime/ax_mix.c` a executa em outro
+  núcleo, e `rt_audio.c` leva o resultado às caixas de som. O jogo só recebe o aviso do DSP quando a lista termina.
 - O controle entra no lugar da biblioteca do Wii Remote (`runtime/rt_pad.c`).
 - Instrução sem tradução para com uma mensagem. O primeiro uso de cada registrador de hardware vai para o log.
 
 O console é acessado pelo [xsdk](https://github.com/xenosworks/xsdk). O port de NSMBW
 ([Matherzinho/NSMBW---Xbox-360-Port](https://github.com/Matherzinho/NSMBW---Xbox-360-Port)) serviu de referência sobre a
-GPU do console; nenhum código dele está aqui.
+GPU do console, e o mixer de som foi portado dele.
 
 No Xenia Canary, abra o `mhtri360.xex` normalmente. Ele não emula o controlador de vídeo nem deixa gravar na pasta do
 jogo, então lá as imagens passam pelo kernel e os saves ficam em `cache:\nand`. O log fica na pasta `cache` do Xenia.
@@ -87,5 +89,17 @@ jogo, então lá as imagens passam pelo kernel e os saves ficam em `cache:\nand`
 - `fres`, `frsqrte` e as versões *paired* dão o valor exato, não a estimativa de 12 bits do Wii.
 - Os registradores de hardware só guardam o que é escrito, salvo os poucos em que o código espera.
 - Gráficos: a cópia do buffer de profundidade, as leituras de pixels pela CPU e o *emboss* ainda não são feitos.
-- Rede e áudio não têm dispositivo: o jogo recebe "não existe".
+- Rede não tem dispositivo: o jogo recebe "não existe". O alto-falante do Wii Remote não toca.
 - Os registradores ficam na memória; mantê-los em variáveis locais é o próximo ganho de desempenho.
+
+## Licença
+
+[GPL-3.0](LICENSE). Partes de terceiros:
+
+| Arquivo | Origem | Licença |
+| --- | --- | --- |
+| `runtime/ax_mix.c` | [NSMBW---Xbox-360-Port](https://github.com/Matherzinho/NSMBW---Xbox-360-Port) (Matherzin / Lil Matt), sobre [NSMBWiicompiled](https://github.com/ral1009/NSMBWiicompiled) e [WiiCompiled](https://github.com/patchzyy/Wiicompiled) | GPL-3.0 |
+| `runtime/dsp_coef.inc` | [Dolphin Emulator](https://github.com/dolphin-emu/dolphin), `Data/Sys/GC/dsp_coef.bin` | GPL-2.0-or-later |
+
+O [xsdk](https://github.com/xenosworks/xsdk) (MIT) e o [mhtri-decomp](https://github.com/InusualZ/mhtri-decomp) (CC0) são
+baixados pelo `.bat` e não fazem parte deste repositório. A licença vale para o código daqui, não para o jogo.

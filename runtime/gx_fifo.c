@@ -622,7 +622,7 @@ static void copy(uint32_t trigger)
         if (count.frames <= 5 || count.frames == 60) rt_log("[gx] picture %u: %u draws, %u shaders so far\n", count.frames, frame_draws, count.programs);
         frame_draws = 0;
         if (!frame_start) frame_start = t;
-        if (t - frame_start >= 10000000) { gx_report(); frame_start = t; }
+        if (t - frame_start >= 10000000) { gx_report(); audio_report(); frame_start = t; }
         return;
     }
     uint32_t addr = (bp[0x4B] & 0xFFFFFF) << 5, format = (trigger >> 4 & 7) | (trigger >> 3 & 1) << 3, luma = (trigger >> 15 & 3) == 3, half = trigger >> 9 & 1;

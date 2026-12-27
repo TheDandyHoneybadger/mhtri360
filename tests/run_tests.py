@@ -30,7 +30,7 @@ from emit import simple  # noqa: E402
 PPC = "powerpc-linux-gnu-"
 QEMU = ["qemu-ppc", "-cpu", "7447a"]
 GUEST = ["-fno-asynchronous-unwind-tables", "-mcpu=750", "-ffreestanding", "-fno-pic", "-fno-builtin", "-fno-jump-tables"]
-CORE = [ROOT / "runtime" / f"{n}.c" for n in ("rt_core", "rt_hw", "gx_fifo", "gx_shader", "gx_texture", "gpu_none")]
+CORE = [ROOT / "runtime" / f"{n}.c" for n in ("rt_core", "rt_hw", "gx_fifo", "gx_shader", "gx_texture", "rt_audio", "ax_mix", "gpu_none")]
 WARN = ["-O2", "-Wall", "-Werror", "-Wno-unused-label", f"-I{ROOT / 'runtime'}"]
 HOSTS = {"x86": (["gcc", "-ffp-contract=off"], []),
          "ppc": ([PPC + "gcc", "-static", "-ffp-contract=off", "-mcpu=750"], QEMU)}
@@ -355,6 +355,8 @@ spinner 777
 dsp
 task 0
 mixed 2
+left 19200
+right 9600
 audio
 picture
 no pad 1
@@ -419,8 +421,10 @@ def test_system(d: Path, rng: random.Random) -> None:
         (disc / "image.bin").write_bytes((gen / "image.bin").read_bytes())
         exe = d / f"os_{host}"
         link = [*cc, *WARN, f"-I{gen}", "-o", exe, *gen.glob("*.c"), *src]
-        gl = host == "x86" and subprocess.run([*link, *CORE[:-1], ROOT / "runtime/gpu_gl.c", "-lEGL", "-lGL", "-lpthread", "-lm"], capture_output=True).returncode == 0
-        if not gl:
+        gl = host == "x86" and have_opengl(d)
+        if gl:
+            run(*link, *CORE[:-1], ROOT / "runtime/gpu_gl.c", "-lEGL", "-lGL", "-lpthread", "-lm")
+        else:
             run(*link, *CORE, "-lpthread", "-lm")
         out = run(*emu, exe, disc, "60", timeout=90, env={**os.environ, "MHTRI360_SHOTS": str(disc)})
         shot = disc / "quadro_000001.bmp"
@@ -429,18 +433,27 @@ def test_system(d: Path, rng: random.Random) -> None:
             if data[300:303] != b"\0\0\xff" or data[1500:1503] != b"\0\xff\0":
                 raise SystemExit(f"the guest's picture is wrong: {data[300:303]!r} {data[1500:1503]!r}")
             print("system: the guest's picture, through the GPU")
+        sound = disc / "som.wav"
+        if host == "x86" and (not sound.exists() or max(sound.read_bytes()[45:4000:2]) != 75):  # the triangle's top, 19200
+            raise SystemExit("the guest's sound didn't reach som.wav")
         got = "".join(x + "\n" for x in out.splitlines() if not x.startswith("["))
         if got != want:
             raise SystemExit(f"system on {host} differs; the log:\n{out}\nwanted:\n{want}")
         print(f"system ({host}): threads, sleep, retraces, disc and NAND, DSP, pad")
 
 
+def have_opengl(d: Path) -> bool:
+    (d / "gl.c").write_text("#include <EGL/egl.h>\n#include <GL/gl.h>\nint main(void) { glFinish(); return eglGetError() == 0; }\n")
+    return subprocess.run(["gcc", "-o", d / "gl", d / "gl.c", "-lEGL", "-lGL"], capture_output=True).returncode == 0
+
+
 def test_graphics(d: Path) -> None:
     exe = d / "gx_test"
     src = [ROOT / "tests/gx_test.c", *(ROOT / "runtime" / f"{n}.c" for n in ("gx_shader", "gx_texture", "gpu_gl"))]
-    if subprocess.run(["gcc", "-std=gnu17", "-O1", *WARN, f"-I{ROOT / 'runtime'}", "-o", exe, *src, "-lEGL", "-lGL", "-lm"], capture_output=True).returncode:
+    if not have_opengl(d):
         print("graphics: SKIPPED, no OpenGL to build with (libegl-dev, libgl-dev)")
         return
+    run("gcc", "-std=gnu17", "-O1", *WARN, f"-I{ROOT / 'runtime'}", "-o", exe, *src, "-lEGL", "-lGL", "-lm")
     r = subprocess.run([exe], capture_output=True, text=True)
     if r.returncode == 77:
         print("graphics: SKIPPED, no OpenGL 4.5 here")
@@ -448,6 +461,16 @@ def test_graphics(d: Path) -> None:
         raise SystemExit(f"graphics: {r.stdout}{r.stderr}")
     else:
         print(f"graphics: {r.stdout.splitlines()[-1]}")
+
+
+def test_sound(d: Path) -> None:
+    for host, (cc, emu) in HOSTS.items():
+        exe = d / f"ax_{host}"
+        run(*cc, "-std=gnu17", *WARN, "-o", exe, ROOT / "tests/ax_test.c", ROOT / "runtime/ax_mix.c")
+        got = run(*emu, exe).strip()
+        if got != "3207 voices, 554A7449":
+            raise SystemExit(f"sound on {host}: {got}")
+        print(f"sound ({host}): {got}, as the mixer it was ported from")
 
 
 def main() -> None:
@@ -463,6 +486,8 @@ def main() -> None:
             test_module(d)
         if only in ("", "system"):
             test_system(d, rng)
+        if only in ("", "sound"):
+            test_sound(d)
         if only in ("", "graphics"):
             test_graphics(d)
     print("all passed")
