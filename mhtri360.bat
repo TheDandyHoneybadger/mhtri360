@@ -30,7 +30,11 @@ if errorlevel 1 (
 for /f "usebackq delims=" %%p in (`wsl -e wslpath -a "%HERE%"`) do set "W_HERE=%%p"
 for /f "usebackq delims=" %%p in (`wsl -e wslpath -a "%DISC%"`) do set "W_DISC=%%p"
 
-wsl -e bash "%W_HERE%/tools/build_all.sh" "%W_DISC%" "%W_HERE%/saida_xbox360"
+if defined MHTRI360_DIAG (
+	wsl -e bash "%W_HERE%/tools/build_all.sh" "%W_DISC%" "%W_HERE%/saida_xbox360" "%W_HERE%/diagnostico"
+) else (
+	wsl -e bash "%W_HERE%/tools/build_all.sh" "%W_DISC%" "%W_HERE%/saida_xbox360"
+)
 if errorlevel 1 (
 	echo.
 	echo FALHOU. O motivo esta acima. Rode de novo depois de corrigir: ele continua de onde parou.

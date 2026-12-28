@@ -33,9 +33,12 @@ O renderizador, o som e o controle existem e passam nos testes com programas pr�
 O `.bat` usa o WSL e instala o Debian se faltar. Na primeira vez ele compila o GCC do
 [xsdk](https://github.com/xenosworks/xsdk), o que leva de 30 a 90 minutos; depois, só refaz o que mudou.
 
-`saida_xbox360/diagnostico.txt` traz o relatório da recompilação e o log de 90 segundos no PC, e `capturas` traz imagens
-do que o jogo desenhou nesse teste e, em `som.wav`, o primeiro minuto de som. São os arquivos a enviar quando algo falhar. O resto da pasta contém o seu jogo: não
-envie nem distribua.
+A `saida_xbox360` fica só com o que o console usa: `default.xex`, `image.bin`, `tmd.bin`, `sys` e `files`. Ela contém o
+seu jogo: não envie nem distribua. No console, o jogo cria ao lado a pasta `nand` (os saves), o `shaders.bin` e o
+`default.log`. Ao atualizar, copie por cima e deixe a `nand` do console onde está.
+
+Se algo falhar, envie o `default.log`. Há também um teste no PC: arraste o disco em cima do `tools/diagnostico.bat`, e a
+pasta `diagnostico` recebe o relatório da recompilação, o log de 90 segundos de jogo, imagens e o primeiro minuto de som.
 
 Os botões seguem a posição que têm no Classic Controller, e a tela mostra os do Xbox 360:
 
@@ -75,7 +78,7 @@ Os ícones de botões são os do Xelu, em `botoes/xelu`. Para usar outros, coloq
 No Linux:
 
 ```bash
-tools/build_all.sh jogo.wbfs saida_xbox360
+tools/build_all.sh jogo.wbfs saida_xbox360   # uma terceira pasta recebe o teste no PC
 ```
 
 O disco é aberto pelo [nodtool](https://github.com/encounter/nod). Do decomp
@@ -123,7 +126,7 @@ python3 tests/run_tests.py
   o direcional e o analógico esquerdo apertado (o B do Wii Remote). Faltam o Y (o X do Classic Controller), LT e RT. `tools/icones.py` põe os `.png` no programa, e `runtime/gx_icon.c` os entrega à GPU.
 - No teste no PC e no Xenia, o log também traz, em linhas `[drawing]`, o desenho dos botões e, com o
   número 999, a folha inteira deles.
-- Para achar os outros botões, o teste no PC (em `capturas`) e o Xenia (em `cache\folhas`) guardam as folhas de sprites
+- Para achar os outros botões, o teste no PC (em `diagnostico/capturas`) e o Xenia (em `cache\folhas`) guardam as folhas de sprites
   que o jogo usa, `folha_*`, e a lista das partes desenhadas, `folhas.txt`. O console não grava nada disso.
 - As linhas `[time]` do log medem, por quadro, a CPU (o jogo, o renderizador, os vértices e a thread da GPU) e, à parte, a GPU,
   pelo relógio dela mesma: se o último pixel sai logo depois do último comando, quem limita é a CPU; se demora, é a GPU.
