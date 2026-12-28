@@ -50,15 +50,19 @@ def build(obj: bytes, export: str) -> tuple[bytes, dict]:
                     imports.append(name)
                 external.append((where, imports.index(name) << 8 | info & 0xFF, add))
     value = next(s[1] for s in syms if text(strings, s[0]) == export)
-    offs = {}
+    offs, at, texts = {}, {}, b""
+    for n in imports:
+        at[n] = len(texts)
+        texts += n.encode() + b"\0"
     for key, data in (("int", b"".join(struct.pack(">3I", *x) for x in internal)),
                       ("ext", b"".join(struct.pack(">3I", *x) for x in sorted(external, key=lambda x: x[1] >> 8))),
-                      ("exp", struct.pack(">4I", 0, value, code, 0)), ("names", export.encode() + b"\0"), ("name", NAME)):
+                      ("exp", struct.pack(">4I", 0, value, code, 0)), ("names", export.encode() + b"\0"), ("name", NAME),
+                      ("imp", b"".join(struct.pack(">3I", at[n], 0, 0) for n in imports)), ("inames", texts)):
         body += bytes(-len(body) % 4)
         offs[key] = (len(body), len(data))
         body += data
     struct.pack_into(">8I4B13I", body, 0, 0, 0, len(table), 0x58, *offs["name"], 1, bss, code, code, code, 0, value, value, value,
-                     *offs["int"], *offs["ext"], *offs["exp"], offs["names"][0], 0, 0, 0)
+                     *offs["int"], *offs["ext"], *offs["exp"], offs["names"][0], *offs["imp"], offs["inames"][0])
     for n, s in enumerate(table):
         struct.pack_into(">2I", body, 0x58 + 8 * n, *s)
     return bytes(body), {"table": table, "internal": internal, "external": external, "imports": imports,

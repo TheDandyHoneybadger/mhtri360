@@ -36,6 +36,59 @@ void gx_write(uint64_t v, int size)
     last_bytes = size == 1 ? (uint32_t)v & 0xFF : 0;
 }
 
+/* The same for the game's code, whose stores there are of a known size: this is what it does most */
+static inline uint8_t *room(uint32_t w)
+{
+    uint32_t at = w & (RING - 1);
+    return running && w + 8 - rd_seen <= RING && at <= RING - 8 ? ring + at : NULL;
+}
+static inline void went(uint32_t w, uint32_t last)
+{
+    wr = w;
+    last_bytes = last;
+    if (__builtin_expect(w - wr_shown >= 4096, 0)) gx_publish();
+}
+void rt_fifo8(uint32_t v)
+{
+    uint32_t w = wr;
+    uint8_t *p = room(w);
+    if (!p) { gx_write(v & 0xFF, 1); return; }
+    *p = (uint8_t)v;
+    went(w + 1, v & 0xFF);
+}
+void rt_fifo16(uint32_t v)
+{
+    uint32_t w = wr;
+    uint8_t *p = room(w);
+    if (!p) { gx_write(v & 0xFFFF, 2); return; }
+    uint16_t x = RT_BE(16, (uint16_t)v);
+    memcpy(p, &x, 2);
+    went(w + 2, 0);
+}
+void rt_fifo32(uint32_t v)
+{
+    uint32_t w = wr;
+    uint8_t *p = room(w);
+    if (!p || last_bytes == 0x61) { gx_write(v, 4); return; }
+    uint32_t x = RT_BE(32, v);
+    memcpy(p, &x, 4);
+    went(w + 4, 0);
+}
+void rt_fifo_float(double v)
+{
+    uint32_t w = wr;
+    uint8_t *p = room(w);
+    if (!p) { gx_write(rt_u32(v), 4); return; }
+#ifdef __powerpc__
+    float f = (float)v;
+    memcpy(p, &f, 4);
+#else
+    uint32_t x = RT_BE(32, rt_u32(v));
+    memcpy(p, &x, 4);
+#endif
+    went(w + 4, 0);
+}
+
 static volatile int finishes, tokens;
 static volatile uint32_t token_value;
 static volatile int working;
@@ -990,7 +1043,7 @@ static void copy(uint32_t trigger)
         if (count.frames <= 5 || count.frames == 60) rt_log("[gx] picture %u: %u draws, %u shaders so far\n", count.frames, frame_draws, count.programs);
         frame_draws = 0;
         if (!frame_start) frame_start = t;
-        if (t - frame_start >= 10000000) { gx_report(); audio_report(); frame_start = t; }
+        if (t - frame_start >= 10000000) { gx_report(); audio_report(); rt_profile_report(); frame_start = t; }
         return;
     }
     uint32_t addr = (bp[0x4B] & 0xFFFFFF) << 5, format = (trigger >> 4 & 7) | (trigger >> 3 & 1) << 3, luma = (trigger >> 15 & 3) == 3, half = trigger >> 9 & 1;

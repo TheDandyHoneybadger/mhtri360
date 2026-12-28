@@ -101,6 +101,10 @@ python3 tests/run_tests.py
 - Para achar os outros botões, o teste no PC (em `capturas`) e o Xenia (em `cache\folhas`) guardam as folhas de sprites
   que o jogo usa, `folha_*`, e a lista das partes desenhadas, `folhas.txt`. O console não grava nada disso.
 - A linha `[time]` do log diz quanto o jogo, o renderizador e a thread da GPU levam por quadro.
+- As linhas `[slow]` dizem onde o jogo gasta o tempo: a função que fez a última chamada, vista a cada milissegundo.
+- Os registradores do Wii são variáveis locais do C (`recomp/flow.py`): uma análise do programa todo decide o que passa
+  como argumento e deixa de fora o que cada função só guarda e devolve. O 360 para uns 40 ciclos quando lê o que acabou
+  de gravar, então quase nada pode ir e voltar da memória.
 - Vídeos: `runtime/thp.c` decodifica os quadros THP com vetores, no lugar do decodificador do SDK.
 - Acesso a endereço inválido vai para o log (`[wrong]`, com as chamadas até ali) e o jogo segue.
 - Instrução sem tradução para com uma mensagem. O primeiro uso de cada registrador de hardware vai para o log.
@@ -118,7 +122,7 @@ jogo, então lá as imagens passam pelo kernel e os saves ficam em `cache:\nand`
 - Os registradores de hardware só guardam o que é escrito, salvo os poucos em que o código espera.
 - Gráficos: a cópia do buffer de profundidade, as leituras de pixels pela CPU e o *emboss* ainda não são feitos.
 - Rede não tem dispositivo: o jogo recebe "não existe". O alto-falante do Wii Remote não toca.
-- Os registradores ficam na memória; mantê-los em variáveis locais é o próximo ganho de desempenho.
+- A conta de endereço de cada acesso à memória do Wii ainda leva três instruções; reservar os endereços a reduziria a uma.
 
 ## Licença
 

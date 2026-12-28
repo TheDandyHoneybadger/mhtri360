@@ -336,6 +336,16 @@ void dev_present(uint32_t clear_argb, float clear_depth, int clear_color, int cl
         front_fence[n] = xsdk_gpu_fence();
         front_at++;
     } else xsdk_present_end();
+    /* Over the Guide, a notice or a capture the console draws the picture by itself, between two of ours, and leaves the
+     * GPU with constants of its own: all are to be sent again. */
+    static uint32_t drawn;
+    XsdkGpuStats stats;
+    xsdk_gpu_stats(&stats);
+    if (stats.system_draws != drawn) {
+        if (!drawn) rt_log("[gpu] the console draws over the picture\n");
+        drawn = stats.system_draws;
+        memset(shadow_set, 0, sizeof shadow_set);
+    }
     mark();
     release_done(0);
     fresh = 1;

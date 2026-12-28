@@ -8,8 +8,16 @@
 uint8_t *rt_mem;
 int rt_poll_count = RT_POLL_EVERY;
 
+double rt_io_float(uint32_t a, int size) { uint64_t v = rt_io_read(a, size); return size == 4 ? rt_f32((uint32_t)v) : rt_f64(v); }
+void rt_io_write_float(uint32_t a, double v, int size)
+{
+    if (size == 4 && a - 0xCC008000u < 0x20) rt_fifo_float(v);
+    else rt_io_write(a, size == 4 ? rt_u32(v) : rt_u64(v), size);
+}
+
 /* Without the system layer (the recompiler's tests) there is nothing to poll */
 __attribute__((weak)) void rt_poll(Ctx *c) { (void)c; rt_poll_count = RT_POLL_EVERY; }
+__attribute__((weak)) void rt_profile_report(void) {}
 
 void rt_log(const char *format, ...)
 {

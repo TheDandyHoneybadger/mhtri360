@@ -5,6 +5,8 @@ and a branch out of it a tail call. The meaning of anything longer than an expre
 """
 from __future__ import annotations
 
+import re
+
 SPR = {1: "xer", 8: "lr", 9: "ctr"}
 
 
@@ -92,8 +94,8 @@ ACCESS = {
     "stw": "rt_w32(ea, c->r[{t}]);", "stb": "rt_w8(ea, (uint8_t)c->r[{t}]);", "sth": "rt_w16(ea, (uint16_t)c->r[{t}]);",
     "lwbrx": "c->r[{t}] = rt_swap32(rt_r32(ea));", "lhbrx": "c->r[{t}] = rt_swap16(rt_r16(ea));",
     "stwbrx": "rt_w32(ea, rt_swap32(c->r[{t}]));", "sthbrx": "rt_w16(ea, rt_swap16((uint16_t)c->r[{t}]));",
-    "lfs": "rt_lfs(c, {t}, ea);", "lfd": "c->f[{t}].u = rt_r64(ea);",
-    "stfs": "rt_stfs(c, {t}, ea);", "stfd": "rt_w64(ea, c->f[{t}].u);", "stfiwx": "rt_w32(ea, (uint32_t)c->f[{t}].u);",
+    "lfs": "rt_fill(c, {t}, rt_rf32(ea));", "lfd": "c->f[{t}].d = rt_rf64(ea);",
+    "stfs": "rt_wf32(ea, c->f[{t}].d);", "stfd": "rt_wf64(ea, c->f[{t}].d);", "stfiwx": "rt_wfi(ea, c->f[{t}].d);",
 }
 # Cache and ordering instructions with nothing to do: host caches are coherent for the guest's memory
 NOPS = {54: "dcbst", 86: "dcbf", 246: "dcbtst", 278: "dcbt", 470: "dcbi", 598: "sync", 854: "eieio", 982: "icbi"}
@@ -104,9 +106,14 @@ PS5 = {**A5, 10: "sum0", 11: "sum1", 12: "muls0", 13: "muls1", 14: "madds0", 15:
 PS10 = {40: "neg", 72: "mr", 136: "nabs", 264: "abs", 528: "merge00", 560: "merge01", 592: "merge10", 624: "merge11"}
 
 
+STACK = re.compile(r"\brt_([rw])(f?)(\d+)\(")
+
+
 def memory(kind: str, t: int, a: int, ea: str) -> str:
     upd = kind[-1] == "u"
     body = ACCESS[kind[:-1] if upd else kind].format(t=t)
+    if a == 1 and kind != "stfiwx":
+        body = STACK.sub(r"rt_\1\2s\3(", body)
     # RA is written last: `stwu r1, -N(r1)` stores the old r1
     return f"{{ uint32_t ea = {ea}; {body}{f' {r(a)} = ea;' if upd else ''} }}"
 
@@ -165,6 +172,8 @@ def op31(w: int) -> str | None:
         return f"rt_stswi(c, {d}, {r(a) if a else '0'}, {b or 32});"
     if x9 in ARITH:
         v = ARITH[x9].format(a=r(a), b=r(b))
+        if x9 == 136 and a == b:  # all ones or none, by the carry, whatever was in the register
+            v = "c->ca - 1u"
         if x10 == x9:
             return rc0(w, f"{r(d)} = {v};", d)
         if x9 in OVERFLOW:  # the form that records overflow; the carry it adds is read before v changes it
@@ -193,7 +202,7 @@ def psq(w: int, indexed: bool) -> str:
         off = f"0x{sext(w & 0xFFF, 12) & 0xFFFFFFFF:X}u"
     ea = f"{r(a)} + {off}" if a else off
     u = f" {r(a)} = ea;" if upd else ""
-    return f"{{ uint32_t ea = {ea}; rt_psq_{'st' if store else 'l'}(c, {t}, ea, {one}, {i});{u} }}"
+    return f"{{ uint32_t ea = {ea}; rt_psq_{'st' if store else 'l'}(c, {t}, ea, {one}, {f'c->gqr[{i}]' if i else '0u'});{u} }}"  # GQR0 is 0 by the ABI
 
 
 def recorded(s: str | None) -> str | None:
@@ -229,14 +238,14 @@ def floating(w: int) -> str | None:
     if single:
         return f"rt_fres(c, {d}, {b});" if x5 == 24 else None
     if x5 == 23:
-        return f"c->f[{d}] = c->f[{a}].d >= 0.0 ? c->f[{k}] : c->f[{b}];"
+        return f"c->f[{d}].d = c->f[{a}].d >= 0.0 ? c->f[{k}].d : c->f[{b}].d;"
     if x5 == 26:
         return f"rt_frsqrte(c, {d}, {b});"
     return {
         0: f"rt_fcmp(c, {d >> 2}, c->f[{a}].d, c->f[{b}].d);", 32: f"rt_fcmp(c, {d >> 2}, c->f[{a}].d, c->f[{b}].d);",
         12: f"rt_frsp(c, {d}, {b});", 14: f"rt_fctiw(c, {d}, {b}, 0);", 15: f"rt_fctiw(c, {d}, {b}, 1);",
-        40: f"c->f[{d}].u = c->f[{b}].u ^ RT_SIGN;", 72: f"c->f[{d}] = c->f[{b}];",
-        136: f"c->f[{d}].u = c->f[{b}].u | RT_SIGN;", 264: f"c->f[{d}].u = c->f[{b}].u & ~RT_SIGN;",
+        40: f"c->f[{d}].d = -c->f[{b}].d;", 72: f"c->f[{d}].d = c->f[{b}].d;",
+        136: f"c->f[{d}].d = -fabs(c->f[{b}].d);", 264: f"c->f[{d}].d = fabs(c->f[{b}].d);",
         134: f"rt_mtfsf(c, 0x{0x80 >> (d >> 2):X}, 0x{(b >> 1) * 0x11111111:X}u);",
         64: f"c->cr[{d >> 2}] = c->fpscr >> {28 - 4 * (a >> 2)} & 15;",
         583: f"c->f[{d}].u = 0xFFF8000000000000ull | c->fpscr;",
@@ -305,8 +314,9 @@ def simple(w: int) -> str | None:
         return f"if (rt_trap({d}, {r(a)}, 0x{si:X}u)) rt_fault(c, \"twi\", PC);"
     if op in (46, 47):
         ea = f"{f'{r(a)} + ' if a else ''}0x{si:X}u"
-        body = "c->r[i] = rt_r32(ea)" if op == 46 else "rt_w32(ea, c->r[i])"
-        return f"{{ uint32_t ea = {ea}; for (int i = {d}; i < 32; i++, ea += 4) {body}; }}"
+        s = "s" if a == 1 else ""
+        return f"{{ uint32_t ea = {ea}; " + " ".join(
+            f"{r(i)} = rt_r{s}32(ea + {4 * (i - d)});" if op == 46 else f"rt_w{s}32(ea + {4 * (i - d)}, {r(i)});" for i in range(d, 32)) + " }"
     if op in (56, 57, 60, 61):
         return psq(w, False)
     if op == 4:
@@ -325,3 +335,139 @@ def simple(w: int) -> str | None:
             return (f"{{ int x = rt_crbit(c, {a}), y = rt_crbit(c, {bits(w, 16, 20)}); "
                     f"rt_setcrbit(c, {d}, {CROPS[xo]}); }}")
     return None
+
+
+# ---- what an instruction reads and writes, for flow.py ----
+# A set of registers is a number: a bit for each of r0-r31, f0-f31, the second halves p0-p31, cr0-cr7, CA and CTR.
+F, P, CR, CA, CTR = 32, 64, 96, 1 << 104, 1 << 105
+ALL_CR = 0xFF << CR
+CONSTANT = 1 << 2 | 1 << 13   # the small data areas' bases: these stay in the context
+
+
+def effects(w: int, small_data: bool = False) -> tuple[int, int, bool]:
+    """(read, written, whether it is about XER's other bits or the FPSCR) of an instruction that doesn't branch."""
+    op, d, a, b, k = w >> 26, *(bits(w, i, i + 4) for i in (6, 11, 16, 21))
+    x10, x9, x5, dot = bits(w, 21, 30), bits(w, 22, 30), w >> 1 & 31, w & 1
+    D, A, B, base = 1 << d, 1 << a, 1 << b, 1 << a if a and not small_data else 0
+    fd, fa, fb, fk = (1 << F + n for n in (d, a, b, k))
+    pd, pa, pb, pk = (1 << P + n for n in (d, a, b, k))
+    cr0, cr1, field = 1 << CR, 1 << CR + 1, 1 << CR + (d >> 2)
+
+    def access(kind, ea):
+        update = A if kind[-1] == "u" else 0
+        kind = kind[:-1] if update else kind
+        if kind[:3] in ("lwz", "lbz", "lhz", "lha", "lwb", "lhb"):
+            return ea, D | update, False
+        if kind[:3] == "lfs":
+            return ea, fd | pd | update, False
+        if kind == "lfd":
+            return ea, fd | update, False
+        return ea | (fd if kind[:3] == "stf" else D), update, False
+
+    if op in (14, 15):
+        return base, D, False
+    if op in MEM_D:
+        return access(MEM_D[op], base)
+    if 24 <= op <= 29:
+        return D, A | (cr0 if op >= 28 else 0), False
+    if op in (20, 21, 23):
+        return D | (A if op == 20 else 0) | (B if op == 23 else 0), A | (cr0 if dot else 0), False
+    if op in (10, 11):
+        return A, field, False
+    if op == 7:
+        return A, D, False
+    if op in (8, 12, 13):
+        return A, D | CA | (cr0 if op == 13 else 0), False
+    if op == 3:
+        return A, 0, False
+    if op in (46, 47):
+        many = 0xFFFFFFFF >> d << d
+        return (base, many, False) if op == 46 else (base | many, 0, False)
+    if op in (56, 57, 60, 61) or op == 4 and bits(w, 25, 30) in (6, 7, 38, 39):
+        if op == 4:
+            xo = bits(w, 25, 30)
+            one, store, ea, update = bits(w, 21, 21), xo in (7, 39), base | B, A if xo >= 38 else 0
+        else:
+            one, store, ea, update = bits(w, 16, 16), op >= 60, base, A if op & 1 else 0
+        return (ea | fd | (0 if one else pd), update, False) if store else (ea, fd | pd | update, False)
+    if op in (4, 59, 63) and dot:
+        use, put, _ = effects(w & ~1)
+        return use, put | cr1, True
+    if op == 4:
+        if x10 in PS10:
+            use = {"merge00": fa | fb, "merge01": fa | pb, "merge10": pa | fb, "merge11": pa | pb}.get(PS10[x10], fb | pb)
+            return use, fd | pd, False
+        if x10 in (0, 32, 64, 96):
+            return pa | pb if x10 >= 64 else fa | fb, field, False
+        if x10 == 1014:
+            return base | B, 0, False
+        name = PS5[x5]
+        return {"add": fa | pa | fb | pb, "sub": fa | pa | fb | pb, "div": fa | pa | fb | pb, "mul": fa | pa | fk | pk,
+                "sum0": fa | pb | pk, "sum1": fa | pb | fk, "muls0": fa | pa | fk, "muls1": fa | pa | pk,
+                "madds0": fa | pa | fb | pb | fk, "madds1": fa | pa | fb | pb | pk, "res": fb | pb,
+                "rsqrte": fb | pb}.get(name, fa | pa | fb | pb | fk | pk), fd | pd, False
+    if op in (59, 63):
+        if x5 in A5:
+            return {"mul": fa | fk, "add": fa | fb, "sub": fa | fb, "div": fa | fb}.get(A5[x5], fa | fb | fk), fd | (pd if op == 59 else 0), False
+        if op == 59:
+            return fb, fd | pd, False
+        if x5 == 23:
+            return fa | fb | fk, fd, False
+        if x5 == 26:
+            return fb, fd, False
+        if x10 in (0, 32):
+            return fa | fb, field, False
+        return {12: (fb, fd | pd, False), 14: (fb, fd, True), 15: (fb, fd, False), 40: (fb, fd, False), 72: (fb, fd, False),
+                136: (fb, fd, False), 264: (fb, fd, False), 64: (0, field, True), 583: (0, fd, True), 711: (fb, 0, True)}.get(x10, (0, 0, True))
+    if op == 19:
+        if x10 == 0:
+            return 1 << CR + (a >> 2), field, False
+        if x10 in CROPS:
+            return 1 << CR + (a >> 2) | 1 << CR + (b >> 2) | field, field, False
+        return 0, 0, False
+    if op != 31:
+        return 0, 0, False
+    rc = cr0 if dot else 0
+    if x10 in LOGIC:
+        return D | (0 if x10 in (26, 954, 922) else B), A | rc | (CA if x10 == 792 else 0), False
+    if x10 == 824:
+        return D, A | rc | CA, False
+    if x10 in MEM_X:
+        return access(MEM_X[x10], base | B)
+    if x10 in (0, 32):
+        return A | B, field, False
+    if x10 == 4:
+        return A | B, 0, False
+    if x10 == 1014:
+        return base | B, 0, False
+    if x10 == 20:
+        return base | B, D, False
+    if x10 == 150:
+        return base | B | D, cr0, False
+    if x10 == 19:
+        return ALL_CR, D, False
+    if x10 == 144:
+        m = bits(w, 12, 19)
+        return D, sum(1 << CR + i for i in range(8) if m & 0x80 >> i), False
+    if x10 == 512:
+        return CA, field | CA, True
+    if x10 in (339, 467, 371):
+        get, name = x10 != 467, SPR.get(b << 5 | a)
+        r_ = {"xer": CA, "ctr": CTR}.get(name, 0)
+        return (r_, D, name == "xer") if get else (D, r_, name == "xer")
+    if x10 in (83, 595, 659):
+        return 0, D, False
+    if x10 == 146:
+        return D, 0, False
+    if x10 in (597, 725):
+        n, many = b or 32, 0
+        for i in range((n + 3) // 4):
+            many |= 1 << (d + i & 31)
+        return (base, many, False) if x10 == 597 else (base | many, 0, False)
+    if x10 in (533, 661):   # as many as XER says
+        return 0xFFFFFFFF, 0, True
+    if x9 in ARITH and (x10 == x9 or x9 in OVERFLOW):
+        one = x9 in (104, 202, 234, 200, 232)
+        use = (0 if x9 == 136 and a == b and x10 == x9 else A | (0 if one else B)) | (CA if x9 in (138, 136, 202, 234, 200, 232) else 0)
+        return use, D | rc | (CA if x9 in (10, 138, 8, 202, 234, 200, 232) or x9 == 136 and use & ~CA else 0), x10 != x9
+    return 0, 0, False

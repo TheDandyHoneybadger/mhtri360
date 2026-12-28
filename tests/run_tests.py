@@ -9,7 +9,7 @@
 7. the sound mixer, against a hash of what the one it was ported from gave;
 8. the movies' decoder, against the inverse DCT's definition.
 
-With an argument, one part only: cpu, code, system, graphics, sound or movie.
+With an argument, one part only: cpu, code, random (then, if wanted, the first seed and the one after the last), system, graphics, sound or movie.
 """
 from __future__ import annotations
 
@@ -22,17 +22,19 @@ import struct
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "recomp"))
 import dol  # noqa: E402
+import make_program  # noqa: E402
 import make_rso  # noqa: E402
-from emit import simple  # noqa: E402
+from emit import effects, simple  # noqa: E402
 
 PPC = "powerpc-linux-gnu-"
 QEMU = ["qemu-ppc", "-cpu", "7447a"]
-GUEST = ["-fno-asynchronous-unwind-tables", "-mcpu=750", "-ffreestanding", "-fno-pic", "-fno-builtin", "-fno-jump-tables"]
+GUEST = [f"-I{ROOT / 'tests'}", "-fno-asynchronous-unwind-tables", "-mcpu=750", "-ffreestanding", "-fno-pic", "-fno-builtin", "-fno-jump-tables"]
 CORE = [ROOT / "runtime" / f"{n}.c" for n in ("rt_core", "rt_hw", "gx_fifo", "gx_shader", "gx_texture", "gx_icon", "gpu_queue", "rt_audio", "ax_mix", "gpu_none")]
 ALONE = ROOT / "tests/alone.c"
 WARN = ["-O2", "-Wall", "-Werror", "-Wno-unused-label", "-Wno-psabi", f"-I{ROOT / 'runtime'}"]
@@ -57,7 +59,7 @@ def assemble(lines: list[str], d: Path) -> list[int]:
 INTEGER = """
 add{.} r5,r6,r7|subf{.} r5,r6,r7|mullw{.} r5,r6,r7|mulhw{.} r5,r6,r7|mulhwu{.} r5,r6,r7|neg{.} r5,r6
 addc{.} r5,r6,r7|adde{.} r5,r6,r7|subfc{.} r5,r6,r7|subfe{.} r5,r6,r7|addme{.} r5,r6|addze{.} r5,r6|subfme{.} r5,r6
-subfze{.} r5,r6|and{.} r5,r6,r7|andc{.} r5,r6,r7|or{.} r5,r6,r7|orc{.} r5,r6,r7|xor{.} r5,r6,r7|nor{.} r5,r6,r7
+subfze{.} r5,r6|subfe{.} r5,r6,r6|and{.} r5,r6,r7|andc{.} r5,r6,r7|or{.} r5,r6,r7|orc{.} r5,r6,r7|xor{.} r5,r6,r7|nor{.} r5,r6,r7
 nand{.} r5,r6,r7|eqv{.} r5,r6,r7|slw{.} r5,r6,r8|srw{.} r5,r6,r8|sraw{.} r5,r6,r8|srawi{.} r5,r6,9|srawi{.} r5,r6,0
 srawi{.} r5,r6,31|cntlzw{.} r5,r6|extsb{.} r5,r6|extsh{.} r5,r6|rlwinm{.} r5,r6,5,3,20|rlwinm{.} r5,r6,0,24,7
 rlwimi{.} r5,r6,11,8,23|rlwimi{.} r5,r6,3,28,4|rlwnm{.} r5,r6,r8,2,29|addi r5,r6,-1234|addis r5,r6,-3|addic r5,r6,-1
@@ -160,6 +162,89 @@ int main(void) {{
         raise SystemExit(f"instructions: {bad} of {cases} cases differ")
     print(f"instructions: {n} forms, {cases} cases the same as qemu's PowerPC")
     return n
+
+
+def test_effects(d: Path, rng: random.Random) -> None:
+    """flow.py keeps registers in locals by what effects() says: words of every form, on random registers, must change
+    nothing but what it says, and come to the same when what it says isn't read is different."""
+    words, forms = [], {}
+    while len(words) < 6000:
+        x = rng.randrange(32)
+        w = 0x7C000110 | x << 16 | x << 11 | rng.randrange(32) << 21 if rng.random() < .01 else 0
+        w = w or rng.choice((4, 31, 59, 63, 19, rng.randrange(7, 62))) << 26 | rng.getrandbits(26)
+        s = simple(w)
+        if not s or re.search(r"rt_(syscall|fault|mfspr|mtspr|unimpl)|c->(msr|lr|gqr)|dcbz|/\*", s) or w >> 26 in (46, 47, 3) or "isync" in s:
+            continue
+        form = re.sub(r"0x\w+|\d+", "#", s)
+        if forms.setdefault(form, 0) < 14:
+            forms[form] += 1
+            words.append((w, s))
+        elif rng.random() < .02 and len(forms) > 150:
+            break
+    fns, rows = [], []
+    for i, (w, s) in enumerate(words):
+        use, put, special = effects(w)
+        fns.append(f"static void e{i}(Ctx *c) {{ {s} }}")
+        rows.append("{e%d, {%s}, {%s}, %d, 0x%Xu}" % (i, ",".join(f"0x{use >> 32 * k & 0xFFFFFFFF:X}u" for k in range(4)),
+                                                 ",".join(f"0x{put >> 32 * k & 0xFFFFFFFF:X}u" for k in range(4)), special, w))
+    (d / "eff.c").write_text("""
+#include <stdio.h>
+#include "ppc_rt.h"
+const RtFunc rt_funcs[1]; const uint32_t rt_func_count, rt_entry, rt_module_count; RtModule rt_modules[1];
+%s
+static const struct { void (*f)(Ctx *); uint32_t use[4], put[4]; int special; uint32_t w; } T[] = {%s};
+static uint32_t seed = 1;
+static uint32_t rnd(void) { seed = seed * 1664525u + 1013904223u; return seed >> 5 ^ seed << 11; }
+static void fill(Ctx *c, int n)   /* one register, with what it could hold */
+{
+    static const double some[] = {0, 1, -2.5, 1000.25, -0.125, 7e9};
+    if (n < 32) c->r[n] = 0x80400000u | (rnd() & 0xFFFF8);
+    else if (n < 64) c->f[n - 32].d = some[rnd() %% 6] + (rnd() & 255);
+    else if (n < 96) c->ps1[n - 64].d = some[rnd() %% 6] - (rnd() & 255);
+    else if (n < 104) c->cr[n - 96] = rnd() & 15;
+    else if (n == 104) c->ca = rnd() & 1; else c->ctr = rnd();
+}
+static int same(const Ctx *a, const Ctx *b, int n)
+{
+    if (n < 32) return a->r[n] == b->r[n];
+    if (n < 64) return a->f[n - 32].u == b->f[n - 32].u;
+    if (n < 96) return a->ps1[n - 64].u == b->ps1[n - 64].u;
+    if (n < 104) return a->cr[n - 96] == b->cr[n - 96];
+    return n == 104 ? a->ca == b->ca : a->ctr == b->ctr;
+}
+#define HAS(m, n) ((m)[(n) >> 5] >> ((n) & 31) & 1)
+int main(void)
+{
+    int bad = 0;
+    static uint8_t mem[2][0x200000];
+    if (!rt_init()) return 1;
+    for (unsigned i = 0; i < sizeof T / sizeof *T; i++) for (int t = 0; t < 12; t++) {
+        Ctx a = {0}, b, first;
+        for (int n = 0; n < 106; n++) fill(&a, n);
+        a.fpscr = 0; a.xer_count = 5; a.so = rnd() & 1;
+        first = b = a;
+        for (int n = 0; n < 106; n++) if (!HAS(T[i].use, n)) fill(&b, n);
+        for (unsigned k = 0; k < 0x140000; k += 4097) rt_w8(0x80390000u + k, (uint8_t)k);
+        T[i].f(&a);
+        memcpy(mem[0], rt_ptr(0x80380000u), 4096);
+        T[i].f(&b);
+        memcpy(mem[1], rt_ptr(0x80380000u), 4096);
+        for (int n = 0; n < 106; n++) {
+            int put = HAS(T[i].put, n);
+            /* a store between the two may change what a load reads: only registers that it computes are compared */
+            if (put ? !same(&a, &b, n) : !same(&a, &first, n)) {
+                if (n == 2 || n == 13 || (T[i].w >> 26 == 31 && (T[i].w >> 1 & 1023) == 533)) continue; /* lswx: any register */
+                if (bad++ < 20) printf("%%08X: register %%d %%s\\n", T[i].w, n, put ? "depends on more" : "is written");
+            }
+        }
+        if (!T[i].special && (a.so != first.so || a.ov != first.ov || a.fpscr != first.fpscr) && bad++ < 20) printf("%%08X: XER or FPSCR\\n", T[i].w);
+    }
+    return bad != 0;
+}""" % ("\n".join(fns), ",\n".join(rows)))
+    for host, (cc, emu) in HOSTS.items():
+        run(*cc, "-O1", *WARN[1:], "-o", d / f"eff_{host}", d / "eff.c", *CORE, ALONE, "-lpthread", "-lm")
+        run(*emu, d / f"eff_{host}")
+        print(f"effects ({host}): {len(words)} words of {len(forms)} forms read and write what flow.py thinks")
 
 
 def test_assembler(d: Path, rng: random.Random) -> None:
@@ -342,19 +427,68 @@ def test_program(d: Path) -> None:
             print(f"program {opt} ({host}): the same results as the native build")
 
 
+def test_random(d: Path, seeds=range(1, 13)) -> None:
+    """Random programs, as GCC builds them at its several levels, against the same code run by qemu's PowerPC."""
+    def one(seed: int) -> None:
+        w = d / f"random{seed}"
+        w.mkdir()
+        (w / "p.c").write_text(make_program.make(seed))
+        (w / "n.c").write_text('#include <stdio.h>\n#include "p.c"\nint main(void) { guest_main(); for (int i = 0; i < 64; i++) printf("%08X\\n", results[i]); }\n')
+        for opt in (("-O0", "-O2", "-Os"), ("-O1", "-O2", "-O3"))[seed & 1]:
+            run(PPC + "gcc", "-w", opt, *GUEST, "-static", "-o", w / "native", w / "n.c")
+            want = run(*QEMU, w / "native")
+            results = make_dol(w, opt, w / "p.c")
+            gen = w / f"gen{opt}"
+            run(sys.executable, ROOT / "recomp/recomp.py", "--dol", w / "guest.dol", "--symbols", w / "symbols.txt", "--out", gen, "--per-file", 1000)
+            host = "ppc" if (seed >> 1) & 1 else "x86"
+            cc, emu = HOSTS[host]
+            run(*cc, *WARN, f"-I{gen}", "-o", w / f"p{opt}", *gen.glob("*.c"), *CORE, ALONE, ROOT / "tests/host.c", "-lpthread", "-lm")
+            got = run(*emu, w / f"p{opt}", gen / "image.bin", results)
+            if got != want:
+                raise SystemExit(f"random program {seed} {opt} on {host} differs: " + str([(i, g, x) for i, (g, x) in enumerate(zip(got.split(), want.split())) if g != x][:8]))
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        list(pool.map(one, seeds))
+    print(f"random programs: {len(seeds)}, each at three levels, the same results as the native build")
+
+
+def test_saves(d: Path) -> None:
+    for opt in ("-O1", "-O2"):
+        results = make_dol(d, opt, "saves.c")
+        with (d / "symbols.txt").open("a") as f:
+            for a, _, n in (x.split() for x in run(PPC + "nm", d / "guest.elf").splitlines()):
+                if re.match("_(save|rest)[gf]pr", n):
+                    f.write(f"{n} = .text:0x{a.upper()}; // type:" + (f"function size:0x{SIZES[n]:X}" if n in SIZES else "label") + " scope:global\n")
+        gen = d / f"saves{opt}"
+        run(sys.executable, ROOT / "recomp/recomp.py", "--dol", d / "guest.dol", "--symbols", d / "symbols.txt", "--out", gen)
+        code = (gen / "code_0000.c").read_text()
+        text = code[code.index("/* outer */"):]
+        if re.search(r"l\.r\[2[67]\] = rt_rs32", text[:text.index("\n}\n")]):
+            raise SystemExit("outer still restores registers that are its own")
+        for host, (cc, emu) in HOSTS.items():
+            run(*cc, *WARN, f"-I{gen}", "-o", d / "saves", *gen.glob("*.c"), *CORE, ALONE, ROOT / "tests/host.c", "-lpthread", "-lm")
+            got = run(*emu, d / "saves", gen / "image.bin", results).split()
+            if [int(x, 16) for x in got[:32]] != [1] * 31 + [0]:
+                raise SystemExit(f"saved registers {opt} on {host}: {got[:32]}")
+    print("saved registers: kept over calls, as the game's compiler saves them")
+
+
+SIZES = {"_savegpr_26": 28, "_restgpr_26": 28, "_savefpr_30": 12, "_restfpr_30": 12}
 MAIN = "%s u32 main_value = 1000, main_table[4] = {7, 77, 777, 7777}; u32 main_mix(u32 a, u32 b) { return a * 31 + (b ^ a >> 3); }"
 
 
 def test_module(d: Path) -> None:
     (d / "main_n.c").write_text(MAIN % '#define NATIVE\n#include <stdio.h>\n#include "module.c"\n' + """
         int main(void) { u32 out[64], n = module_run(out); for (u32 i = 0; i < n; i++) printf("%08X\\n", out[i]); }""")
-    (d / "main_g.c").write_text(MAIN % "typedef unsigned u32;" + " u32 results[64]; void guest_main(void) { results[0] = main_mix(1, main_value); }")
+    (d / "main_g.c").write_text("typedef unsigned u32;\n#include \"helpers.h\"\n" + MAIN % "" + " u32 results[64]; void guest_main(void) { results[0] = main_mix(1, main_value); }")
     run("gcc", "-O1", f"-I{ROOT / 'tests'}", "-o", d / "module_native", d / "main_n.c")
     want = run(d / "module_native")
     make_dol(d, "-O1", d / "main_g.c")
     at = {n: int(a, 16) for a, _, n in (x.split() for x in run(PPC + "nm", d / "guest.elf").splitlines())}
     r13 = at["main_value"] - 0x100
     with (d / "symbols.txt").open("a") as f:  # a second way into main_mix, as the register save helpers have
+        for n in at:
+            if re.match("_(save|rest)[gf]pr", n):
+                f.write(f"{n} = .text:0x{at[n]:X}; // type:label scope:global\n")
         f.write(f"inside = .text:0x{at['main_mix'] + 4:X}; // type:label scope:global\n")
     for opt in ("-O0", "-O2", "-O3"):
         run(PPC + "gcc", *GUEST, opt, "-c", "-o", d / "module.o", ROOT / "tests/module.c")
@@ -638,10 +772,15 @@ def main() -> None:
         if only in ("", "cpu"):
             test_instructions(d, rng)
             test_paired(d, rng)
+            test_effects(d, rng)
             test_assembler(d, rng)
+        if only in ("", "random"):
+            seeds = range(int(sys.argv[2]), int(sys.argv[3])) if len(sys.argv) > 3 else range(1, 13)
+            test_random(d, seeds)
         if only in ("", "code"):
-            test_program(d)
-            test_module(d)
+            with ThreadPoolExecutor() as pool:   # each in a folder of its own
+                for f, sub in [(pool.submit(f, sub), sub) for f in (test_program, test_module, test_saves) if not (sub := d / f.__name__).mkdir()]:
+                    f.result()
         if only in ("", "system"):
             test_system(d, rng)
         if only in ("", "movie"):

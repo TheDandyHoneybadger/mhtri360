@@ -31,11 +31,17 @@ void rt_module_loaded(uint32_t at); /* the game placed a module there, its heade
 extern int rt_poll_count;
 void rt_poll(Ctx *c);
 #define RT_POLL_EVERY 256
-#define RT_LOOP(c) do { if (__builtin_expect(--rt_poll_count < 0, 0)) rt_poll(c); } while (0)
+/* In the game's code the count is in a local, polls, of the functions that have loops */
+#define RT_LOOP(c) do { if (__builtin_expect(--polls < 0, 0)) { rt_poll(c); polls = rt_poll_count; } } while (0)
+#define RT_LOOPS_END() do { if (polls < rt_poll_count) rt_poll_count = polls; } while (0)
+/* Registers of the guest live in a function's own copy, l; these few stay in c, but for the instructions about them */
+static inline void rt_in(Ctx *l, const Ctx *c) { l->so = c->so; l->ov = c->ov; l->xer_count = c->xer_count; l->fpscr = c->fpscr; }
+static inline void rt_out(const Ctx *l, Ctx *c) { c->so = l->so; c->ov = l->ov; c->xer_count = l->xer_count; c->fpscr = l->fpscr; }
 
 int rt_init(void);
 const char *rt_name(uint32_t addr); /* "function+0x10", in a buffer reused every eighth call */
 void rt_backtrace(uint32_t sp);
+void rt_profile_report(void);
 int rt_load_image(const char *path);
 void rt_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
 void rt_call(Ctx *c, uint32_t addr);
@@ -51,7 +57,11 @@ void rt_mtspr(Ctx *c, int n, uint32_t v);
  * MEM1 (24 MB, 0x80000000) and MEM2 (64 MB, 0x90000000), cached or not, in one 96 MB block: MEM2 starts at 32 MB.
  * The rest (hardware registers at 0xCC/0xCD, locked cache at 0xE0) has a bit of 0x2C000000 set and goes to rt_io_*. */
 #define RT_MEM_SIZE 0x06000000u
+#ifdef RT_GENERATED /* the game's code: set before it starts, so one look is enough for a function */
+extern uint8_t *const rt_mem;
+#else
 extern uint8_t *rt_mem;
+#endif
 uint64_t rt_io_read(uint32_t addr, int size);
 void rt_io_write(uint32_t addr, uint64_t v, int size);
 
@@ -80,13 +90,24 @@ void rt_wrong_access(uint32_t addr, int write);
 #else
 #define RT_CHECK(a, write) do { if (__builtin_expect(!((a) >> 31), 0)) rt_wrong_access(a, write); } while (0)
 #endif
+/* The graphics FIFO, when the compiler sees that the address is its */
+void rt_fifo8(uint32_t v);
+void rt_fifo16(uint32_t v);
+void rt_fifo32(uint32_t v);
+void rt_fifo_float(double v);
+#define RT_IS_FIFO(a) (__builtin_constant_p(a) && (a) == 0xCC008000u)
+static inline void rt_fifo64(uint64_t v) { rt_fifo32((uint32_t)(v >> 32)); rt_fifo32((uint32_t)v); }
 #define RT_ACCESS(n) \
     static inline uint##n##_t rt_r##n(uint32_t a) { \
         if (__builtin_expect(!rt_is_ram(a), 0)) return (uint##n##_t)rt_io_read(a, n / 8); \
         RT_CHECK(a, 0); uint##n##_t v; memcpy(&v, rt_ptr(a), sizeof v); return RT_BE(n, v); } \
     static inline void rt_w##n(uint32_t a, uint##n##_t v) { \
+        if (RT_IS_FIFO(a)) { rt_fifo##n(v); return; } \
         if (__builtin_expect(!rt_is_ram(a), 0)) { rt_io_write(a, v, n / 8); return; } \
-        RT_CHECK(a, 1); v = RT_BE(n, v); memcpy(rt_ptr(a), &v, sizeof v); }
+        RT_CHECK(a, 1); v = RT_BE(n, v); memcpy(rt_ptr(a), &v, sizeof v); } \
+    /* on the stack, which is always in memory */ \
+    static inline uint##n##_t rt_rs##n(uint32_t a) { uint##n##_t v; memcpy(&v, rt_ptr(a), sizeof v); return RT_BE(n, v); } \
+    static inline void rt_ws##n(uint32_t a, uint##n##_t v) { v = RT_BE(n, v); memcpy(rt_ptr(a), &v, sizeof v); }
 static inline uint8_t rt_swap8(uint8_t v) { return v; }
 RT_ACCESS(8) RT_ACCESS(16) RT_ACCESS(32) RT_ACCESS(64)
 
@@ -195,6 +216,9 @@ static inline void rt_fill(Ctx *c, int d, double v) { c->f[d].d = c->ps1[d].d = 
 #define RT_FMA(name, insn) \
     static inline double name(double a, double k, double b) { double v; __asm__(insn " %0,%1,%2,%3" : "=d"(v) : "d"(a), "d"(k), "d"(b)); return v; }
 RT_FMA(rt_madd, "fmadd") RT_FMA(rt_msub, "fmsub") RT_FMA(rt_nmadd, "fnmadd") RT_FMA(rt_nmsub, "fnmsub")
+#define RT_TWO(name, insn) static inline double name(double a, double k, double b) { double v; (void)k; __asm__(insn " %0,%1,%2" : "=d"(v) : "d"(a), "d"(b)); return v; }
+RT_TWO(rt_add1, "fadds") RT_TWO(rt_sub1, "fsubs") RT_TWO(rt_div1, "fdivs")
+static inline double rt_mul1(double a, double k, double b) { double v; (void)b; __asm__("fmuls %0,%1,%2" : "=d"(v) : "d"(a), "d"(k)); return v; }
 RT_FMA(rt_madd1, "fmadds") RT_FMA(rt_msub1, "fmsubs") RT_FMA(rt_nmadd1, "fnmadds") RT_FMA(rt_nmsub1, "fnmsubs")
 #else /* for tests on a PC: singles round twice, so the last bit can differ in rare cases */
 static inline double rt_madd(double a, double k, double b) { return fma(a, k, b); }
@@ -205,11 +229,11 @@ static inline double rt_madd1(double a, double k, double b) { return (float)rt_m
 static inline double rt_msub1(double a, double k, double b) { return (float)rt_msub(a, k, b); }
 static inline double rt_nmadd1(double a, double k, double b) { return (float)rt_nmadd(a, k, b); }
 static inline double rt_nmsub1(double a, double k, double b) { return (float)rt_nmsub(a, k, b); }
-#endif
 static inline double rt_add1(double a, double k, double b) { (void)k; return (float)(a + b); }
 static inline double rt_sub1(double a, double k, double b) { (void)k; return (float)(a - b); }
 static inline double rt_div1(double a, double k, double b) { (void)k; return (float)(a / b); }
 static inline double rt_mul1(double a, double k, double b) { (void)b; return (float)(a * k); }
+#endif
 static inline double rt_add(double a, double k, double b) { (void)k; return a + b; }
 static inline double rt_sub(double a, double k, double b) { (void)k; return a - b; }
 static inline double rt_div(double a, double k, double b) { (void)k; return a / b; }
@@ -232,6 +256,9 @@ static inline void rt_fctiw(Ctx *c, int d, int b, int trunc_)
 {
     double v = c->f[b].d;
     uint32_t i;
+#ifdef __powerpc__
+    if (trunc_) { double w; __asm__("fctiwz %0,%1" : "=d"(w) : "d"(v)); c->f[d].d = w; return; }
+#endif
     if (!(v > -2147483649.0)) i = 0x80000000u; /* NaN too */
     else {
         if (trunc_ || (c->fpscr & 3) == 1) v = trunc(v);
@@ -249,8 +276,38 @@ static inline void rt_mtfsf(Ctx *c, int fields, uint32_t v)
 }
 static inline float rt_f32(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 static inline uint32_t rt_u32(double d) { float f = (float)d; uint32_t u; memcpy(&u, &f, 4); return u; }
-static inline void rt_lfs(Ctx *c, int d, uint32_t ea) { rt_fill(c, d, rt_f32(rt_r32(ea))); }
-static inline void rt_stfs(Ctx *c, int d, uint32_t ea) { rt_w32(ea, rt_u32(c->f[d].d)); }
+static inline double rt_f64(uint64_t u) { double d; memcpy(&d, &u, 8); return d; }
+static inline uint64_t rt_u64(double d) { uint64_t u; memcpy(&u, &d, 8); return u; }
+/* Loads and stores of floats. Through an integer register they would go over the host's stack: written, and read back at
+ * once, which stops the console's CPU for some 40 cycles each time. */
+#ifdef __powerpc__
+static inline double rt_rfs32(uint32_t a) { float f; memcpy(&f, rt_ptr(a), 4); return f; }
+static inline double rt_rfs64(uint32_t a) { double d; memcpy(&d, rt_ptr(a), 8); return d; }
+static inline void rt_wfs32(uint32_t a, double v) { __asm__("stfs%X0 %1,%0" : "=m"(*(uint8_t (*)[4])rt_ptr(a)) : "d"(v)); }
+static inline void rt_wfs64(uint32_t a, double v) { memcpy(rt_ptr(a), &v, 8); }
+static inline void rt_wfi(uint32_t a, double v)
+{
+    if (__builtin_expect(!rt_is_ram(a), 0)) { rt_io_write(a, (uint32_t)rt_u64(v), 4); return; }
+    __asm__("stfiwx %1,%y0" : "=Z"(*(uint8_t (*)[4])rt_ptr(a)) : "d"(v));
+}
+#else
+static inline double rt_rfs32(uint32_t a) { return rt_f32(rt_rs32(a)); }
+static inline double rt_rfs64(uint32_t a) { return rt_f64(rt_rs64(a)); }
+static inline void rt_wfs32(uint32_t a, double v) { rt_ws32(a, rt_u32(v)); }
+static inline void rt_wfs64(uint32_t a, double v) { rt_ws64(a, rt_u64(v)); }
+static inline void rt_wfi(uint32_t a, double v) { rt_w32(a, (uint32_t)rt_u64(v)); }
+#endif
+double rt_io_float(uint32_t a, int size);
+void rt_io_write_float(uint32_t a, double v, int size);
+#define RT_FLOAT(n) \
+    static inline double rt_rf##n(uint32_t a) { \
+        if (__builtin_expect(!rt_is_ram(a), 0)) return rt_io_float(a, n / 8); \
+        RT_CHECK(a, 0); return rt_rfs##n(a); } \
+    static inline void rt_wf##n(uint32_t a, double v) { \
+        if (n == 32 && RT_IS_FIFO(a)) { rt_fifo_float(v); return; } \
+        if (__builtin_expect(!rt_is_ram(a), 0)) { rt_io_write_float(a, v, n / 8); return; } \
+        RT_CHECK(a, 1); rt_wfs##n(a, v); }
+RT_FLOAT(32) RT_FLOAT(64)
 
 /* ---- paired singles ---- */
 #define RT_PS(name, x_, y_) \
@@ -269,10 +326,10 @@ RT_PS(res, (float)(1.0 / b0), (float)(1.0 / b1))
 RT_PS(rsqrte, (float)(1.0 / sqrt(b0)), (float)(1.0 / sqrt(b1)))
 #define RT_PSU(name, x_, y_) \
     static inline void rt_ps_##name(Ctx *c, int d, int a, int b) { \
-        uint64_t a0 = c->f[a].u, a1 = c->ps1[a].u, b0 = c->f[b].u, b1 = c->ps1[b].u; \
-        (void)a0; (void)a1; (void)b0; (void)b1; c->f[d].u = (x_); c->ps1[d].u = (y_); }
-RT_PSU(neg, b0 ^ RT_SIGN, b1 ^ RT_SIGN) RT_PSU(mr, b0, b1)
-RT_PSU(nabs, b0 | RT_SIGN, b1 | RT_SIGN) RT_PSU(abs, b0 & ~RT_SIGN, b1 & ~RT_SIGN)
+        double a0 = c->f[a].d, a1 = c->ps1[a].d, b0 = c->f[b].d, b1 = c->ps1[b].d; \
+        (void)a0; (void)a1; (void)b0; (void)b1; c->f[d].d = (x_); c->ps1[d].d = (y_); }
+RT_PSU(neg, -b0, -b1) RT_PSU(mr, b0, b1)
+RT_PSU(nabs, -fabs(b0), -fabs(b1)) RT_PSU(abs, fabs(b0), fabs(b1))
 RT_PSU(merge00, a0, b0) RT_PSU(merge01, a0, b1) RT_PSU(merge10, a1, b0) RT_PSU(merge11, a1, b1)
 
 /* Quantized loads and stores: a GQR gives the type (0 float, 4 u8, 5 u16, 6 s8, 7 s16) and a scale of 2^-n */
@@ -280,23 +337,23 @@ double rt_dequantize(uint32_t ea, int type, int scale);
 void rt_quantize(uint32_t ea, double v, int type, int scale);
 static inline int rt_qsize(int type) { return !(type & 4) ? 4 : type & 1 ? 2 : 1; }
 
-static inline void rt_psq_l(Ctx *c, int d, uint32_t ea, int one, int i)
+static inline void rt_psq_l(Ctx *c, int d, uint32_t ea, int one, uint32_t gqr)
 {
-    int type = c->gqr[i] >> 16 & 7, scale = c->gqr[i] >> 24 & 63;
+    int type = gqr >> 16 & 7, scale = gqr >> 24 & 63;
     if (__builtin_expect(!type, 1)) {
-        c->f[d].d = rt_f32(rt_r32(ea));
-        c->ps1[d].d = one ? 1.0 : rt_f32(rt_r32(ea + 4));
+        c->f[d].d = rt_rf32(ea);
+        c->ps1[d].d = one ? 1.0 : rt_rf32(ea + 4);
     } else {
         c->f[d].d = rt_dequantize(ea, type, scale);
         c->ps1[d].d = one ? 1.0 : rt_dequantize(ea + rt_qsize(type), type, scale);
     }
 }
-static inline void rt_psq_st(Ctx *c, int d, uint32_t ea, int one, int i)
+static inline void rt_psq_st(Ctx *c, int d, uint32_t ea, int one, uint32_t gqr)
 {
-    int type = c->gqr[i] & 7, scale = c->gqr[i] >> 8 & 63;
+    int type = gqr & 7, scale = gqr >> 8 & 63;
     if (__builtin_expect(!type, 1)) {
-        rt_w32(ea, rt_u32(c->f[d].d));
-        if (!one) rt_w32(ea + 4, rt_u32(c->ps1[d].d));
+        rt_wf32(ea, c->f[d].d);
+        if (!one) rt_wf32(ea + 4, c->ps1[d].d);
     } else {
         rt_quantize(ea, c->f[d].d, type, scale);
         if (!one) rt_quantize(ea + rt_qsize(type), c->ps1[d].d, type, scale);

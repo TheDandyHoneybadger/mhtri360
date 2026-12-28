@@ -16,11 +16,15 @@ from pathlib import Path
 import dol as dolfile
 import symbols
 import rso
-from emit import bits, branch_target, condition, linked, simple
+from emit import bits, branch_target
+from flow import Flow
 
 
 class Program:
     minus = ""  # from a guest address to those of this program
+    linked: dict = {}  # instructions that the game's linker completes, and the names they mean
+    imports: dict = {}
+    SDA21 = rso.SDA21
 
     def __init__(self, dol: dolfile.Dol, funcs: list[symbols.Function], replaced: set[str], exported: set[str],
                  labels: set[int] = frozenset()):
@@ -91,75 +95,25 @@ class Program:
         known = addr in self.code or addr in self.entries
         return f"{self.symbol(addr)}(c);" if known else f"rt_call(c, {self.at(addr)});"
 
-    def function(self, entry: int) -> str:
-        start = self.entries.get(entry, entry)
-        name, words = self.names[start], self.code[start]
-        title = f"/* {name}{f' + 0x{entry - start:X}' if entry != start else ''} */\nvoid f_{entry:08X}(Ctx *c)\n{{\n"
-        if name in self.replaced and entry == start:
-            title += f"    hle_{name}(c);\n}}\nvoid orig_{name}(Ctx *c)\n{{\n"
-        end = start + 4 * len(words)
-        inner = sorted(self.inner.get(start, ()))
-        has_bctr = any(w >> 26 == 19 and bits(w, 21, 30) == 528 and not w & 1 for w in words)
-        labels = set(inner) if has_bctr else set()
-        if entry != start:
-            labels.add(entry)
-        for i, w in enumerate(words):
-            t = self.target(w, start + 4 * i)
-            if t is not None and not w & 1 and start <= t < end:
-                labels.add(t)
-        out = [f"    goto L_{entry:08X};"] if entry != start else []
-        return title + "\n".join(out + self.body(start, labels, inner)) + "\n}\n"
-
-    def body(self, start: int, labels: set[int], inner: list[int]) -> list[str]:
-        words, out = self.code[start], []
-        end = start + 4 * len(words)
-        for i, w in enumerate(words):
-            pc = start + 4 * i
-            if pc in labels:
-                out.append(f"L_{pc:08X}:;")
-            out.append("    " + self.instruction(w, pc, start, end, inner))
-        last = words[-1]
-        falls = not (last >> 26 == 18 and not last & 1
-                     or last >> 26 == 19 and bits(last, 21, 30) in (16, 528) and bits(last, 6, 10) & 20 == 20)
-        if falls:
-            out.append(f"    {self.call(end)}")
+    def functions(self) -> list[tuple[int, str]]:
+        """Each entry's C."""
+        flow, out = Flow(self), []
+        self.flow = flow
+        for e, u in flow.units.items():
+            name = self.names.get(e)
+            if name in self.replaced:
+                text = flow.door(u, f"orig_{name}") + f"void {self.symbol(e)}(Ctx *c) {{ hle_{name}(c); }}\n"
+            else:
+                text = flow.door(u, self.symbol(e))
+            out.append((e, flow.function(u) + text))
         return out
 
-    def instruction(self, w: int, pc: int, start: int, end: int, inner: list[int]) -> str:
-        op, link = w >> 26, w & 1
-        nxt = self.at(pc + 4)
-        t = self.target(w, pc)
-        if t is not None:
-            if link:
-                go = f"c->lr = {nxt}; {self.call(t)}"
-            elif start <= t < end:
-                go = f"{'RT_LOOP(c); ' if t <= pc else ''}goto L_{t:08X};"
-            else:
-                go = f"{self.call(t)} return;"
-            cond = condition(w) if op == 16 else ""
-            return f"if ({cond}) {{ {go} }}" if cond else go
-        xo = bits(w, 21, 30)
-        if op == 19 and xo in (16, 528):
-            cond = condition(w)
-            if xo == 16 and not link:
-                go = "return;"
-            elif link:
-                go = f"{{ uint32_t t = c->{'lr' if xo == 16 else 'ctr'}; c->lr = {nxt}; rt_call(c, t & ~3u); }}"
-            else:
-                cases = " ".join(f"case 0x{a:08X}u: goto L_{a:08X};" for a in inner)
-                go = (f"switch (c->ctr{self.minus}) {{ {cases} default: rt_call(c, c->ctr); return; }}" if inner
-                      else "rt_call(c, c->ctr); return;")
-            return f"if ({cond}) {{ {go} }}" if cond else go
-        s = simple(w)
-        if s is None:
-            self.missing.setdefault((op, xo), []).append((pc, w, self.names[start]))
-            return f"rt_unimplemented(c, {self.at(pc)}, 0x{w:08X}u);"
-        return s.replace("PC", self.at(pc)) if op in (3, 31) else s
+    def heads(self) -> str:
+        return "".join(f"{self.flow.head(u)};\nvoid {self.symbol(e)}(Ctx *c);\n" for e, u in self.flow.units.items())
 
 
 class ModuleProgram(Program):
-    """A module: `m` is the address it was loaded at. A function that is entered at several places is one C function
-    that takes the place: jump tables would make too many copies."""
+    """A module: `m` is the address it was loaded at."""
     minus = " - m"
 
     def __init__(self, module: rso.Module, index: int):
@@ -173,7 +127,10 @@ class ModuleProgram(Program):
         for t in module.pointers:
             if (o := self.owner(t)) is not None and o != t:
                 self.inner.setdefault(o, set()).add(t)
-        self.entries = self.find_entries() | {t: o for o, ts in self.inner.items() for t in ts}
+        self.linked, self.imports = module.linked, module.imports
+        # an address inside a function without a jump through a table is a way into it
+        jumps = {o for o in self.inner if any(w >> 26 == 19 and bits(w, 21, 30) == 528 and not w & 1 for w in self.code[o])}
+        self.entries = self.find_entries() | {t: o for o, ts in self.inner.items() if o not in jumps for t in ts}
 
     def at(self, addr: int) -> str:
         return f"(m + 0x{addr:X}u)"
@@ -183,38 +140,6 @@ class ModuleProgram(Program):
 
     def target(self, w: int, pc: int) -> int | None:
         return None if pc in self.module.linked else branch_target(w, pc)
-
-    def function(self, start: int) -> str:
-        words = self.code[start]
-        end, more = start + 4 * len(words), sorted(e for e, o in self.entries.items() if o == start)
-        labels = set(more)
-        for i, w in enumerate(words):
-            t = self.target(w, start + 4 * i)
-            if t is not None and not w & 1 and start <= t < end:
-                labels.add(t)
-        out = [f"/* {self.names[start]} */"]
-        base = f"    uint32_t m = rt_modules[{self.index}].base; (void)m;"
-        if more:
-            out += [f"static void b{self.symbol(start)}(Ctx *c, uint32_t at)", "{", base,
-                    "    switch (at) { " + " ".join(f"case 0x{e:X}u: goto L_{e:08X};" for e in more) + " }"]
-        else:
-            out += [f"void {self.symbol(start)}(Ctx *c)", "{", base]
-        out += self.body(start, labels, sorted(self.inner.get(start, ()))) + ["}"]
-        out += [f"void {self.symbol(e)}(Ctx *c) {{ b{self.symbol(start)}(c, 0x{e:X}u); }}" for e in ([start, *more] if more else [])]
-        return "\n".join(out) + "\n"
-
-    def instruction(self, w: int, pc: int, start: int, end: int, inner: list[int]) -> str:
-        kind = self.module.linked.get(pc)
-        if kind is None:
-            return super().instruction(w, pc, start, end, inner)
-        if kind in (rso.REL24, rso.ADDR24) and w >> 26 == 18:  # to the main program: the linker wrote where
-            go = f"rt_call(c, rt_branch_target(rt_mem_word({self.at(pc)}), {self.at(pc)}));"
-            return f"c->lr = {self.at(pc + 4)}; {go}" if w & 1 else f"{go} return;"
-        s = linked(w, self.at(pc), kind == rso.SDA21)
-        if s is None:
-            self.missing.setdefault((w >> 26, bits(w, 21, 30)), []).append((pc, w, self.names[start]))
-            return f"rt_unimplemented(c, {self.at(pc)}, 0x{w:08X}u);"
-        return s
 
 
 def label(p: Program, e: int) -> str:
@@ -242,15 +167,24 @@ def untranslated(p: Program) -> dict:
             for (o, x), at in sorted(p.missing.items(), key=lambda kv: -len(kv[1]))}
 
 
+# The registers' copies start without a value, as a function's own would; what reads one first is what the game's code does
+GENERATED = """/* Generated from the game: do not distribute. */
+#define RT_GENERATED
+#pragma GCC diagnostic ignored "-Wuninitialized"
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#include "ppc_rt.h"
+"""
+
+
 def generate_modules(modules: list[ModuleProgram], out: Path, per_file: int) -> tuple[str, dict]:
     """Writes the modules' code; returns their table and their part of the report."""
     table, report = "", {}
     for p in modules:
         i, name = p.index, p.module.name
-        head = "/* Generated from the game: do not distribute. */\n#include \"ppc_rt.h\"\n" + "".join(
-            f"void {p.symbol(e)}(Ctx *c);\n" for e in sorted(set(p.code) | set(p.entries))) + "\n"
-        for n in range(0, len(p.starts), per_file):
-            (out / f"code_m{i:02d}_{n // per_file:03d}.c").write_text(head + "\n".join(map(p.function, p.starts[n:n + per_file])))
+        code = p.functions()
+        head = GENERATED + p.heads() + "\n"
+        for n in range(0, len(code), per_file):
+            (out / f"code_m{i:02d}_{n // per_file:03d}.c").write_text(head + "\n".join(text for _, text in code[n:n + per_file]))
         table += "".join(f"void {p.symbol(e)}(Ctx *c);\n" for e in sorted(set(p.code) | set(p.entries)))
         table += f"static const RtFunc funcs_{i}[] = {{\n{rows(p)}}};\n"
         report[name] = {"functions": len(p.starts), "extra_entries": len(p.entries),
@@ -266,15 +200,17 @@ def generate(p: Program, out: Path, per_file: int, modules: list[ModuleProgram] 
     for old in out.glob("code_*.c"):
         old.unlink()
     entries = sorted(set(p.code) | set(p.entries))
+    code = p.functions()
     head = '/* Generated from the game: do not distribute. */\n#include "funcs.h"\n\n'
+    (out / "code.h").write_text(GENERATED + '#include "funcs.h"\n' + "".join(f"{p.flow.head(u)};\n" for u in p.flow.units.values()))
     hle = sorted(set(p.names.values()) & p.replaced)
     (out / "funcs.h").write_text(
         '#pragma once\n#include "ppc_rt.h"\n' + "".join(f"void f_{e:08X}(Ctx *c);\n" for e in entries)
         + "".join(f"void hle_{n}(Ctx *c);\nvoid orig_{n}(Ctx *c);\n" for n in hle))
     files = 0
-    for i in range(0, len(entries), per_file):
-        body = "\n".join(p.function(e) for e in entries[i:i + per_file])
-        (out / f"code_{files:04d}.c").write_text(head + body)
+    for i in range(0, len(code), per_file):
+        body = "\n".join(text for _, text in code[i:i + per_file])
+        (out / f"code_{files:04d}.c").write_text('#include "code.h"\n\n' + body)
         files += 1
     module_table, module_report = generate_modules(modules, out, per_file)
     (out / "table.c").write_text(
@@ -291,7 +227,7 @@ def generate(p: Program, out: Path, per_file: int, modules: list[ModuleProgram] 
         "functions": len(p.funcs), "extra_entries": len(p.entries), "files": files, "replaced": hle,
         "text_bytes": text, "covered_bytes": sum(4 * len(w) for w in p.code.values()),
         "untranslated": untranslated(p), "modules": module_report,
-        "unknown_targets": [f"0x{t:08X}" for t in sorted(p.unknown_targets)],
+        "own_registers": p.flow.kept, "unknown_targets": [f"0x{t:08X}" for t in sorted(p.unknown_targets)],
     }
 
 
@@ -328,6 +264,7 @@ def main() -> None:
     print(f"{report['functions']} functions, {report['covered_bytes']} of {report['text_bytes']} bytes of code, "
           f"{sum(v['count'] for v in report['untranslated'].values())} instructions not translated, "
           f"{len(report['unknown_targets'])} unknown branch targets")
+    print("registers: {} of {} functions that save some have them to themselves".format(*report["own_registers"]))
     if modules:
         r = report["modules"].values()
         print(f"{len(modules)} modules: {sum(m['functions'] for m in r)} functions, {sum(m['code_bytes'] for m in r)} bytes of code, "

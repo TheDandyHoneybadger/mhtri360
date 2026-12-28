@@ -24,6 +24,7 @@ class Module:
     words: dict[int, int]                       # the code, with branches inside the module resolved
     linked: dict[int, int] = field(default_factory=dict)  # instruction -> relocation type, when the game's linker completes it
     names: dict[int, str] = field(default_factory=dict)   # exported functions
+    imports: dict[int, str] = field(default_factory=dict)  # of those, the name in another program that it means
     pointers: set[int] = field(default_factory=set)       # code whose address is taken: functions and jump table targets
 
 
@@ -37,6 +38,7 @@ def read(blob: bytes) -> Module:
     sections = [struct.unpack_from(">2I", blob, info + 8 * i) for i in range(count)]
     prolog_section, epilog_section, unresolved_section = h[8:11]
     prolog, epilog, unresolved, int_at, int_size, ext_at, ext_size, exp_at, exp_size, exp_names = h[12:22]
+    imp_at, imp_size, imp_names = h[22:25]
     start, size = sections[prolog_section]
     if not prolog_section or start & 3 or not start or start + size > len(blob):
         raise ValueError("an RSO without code")
@@ -72,6 +74,8 @@ def read(blob: bytes) -> Module:
                 m.words[pc] = m.words[pc] & 0xFFFF0003 | (target - pc) & 0xFFFC
             elif kind in (ADDR24, REL24, SDA21) or kind in IMM16 and where & 3 == 2:
                 m.linked[pc] = kind
+                if not internal and 12 * i < imp_size:
+                    m.imports[pc] = text(imp_names + struct.unpack_from(">I", blob, imp_at + 12 * i)[0])
             else:
                 raise ValueError(f"{name}: relocation of type {kind} in the code at {where:#x}")
     return m

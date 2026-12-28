@@ -10,6 +10,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 void audio_report(void) {}
+void rt_profile_report(void) {}
 
 uint8_t *rt_mem;
 uint64_t rt_io_read(uint32_t a, int n) { (void)a; (void)n; abort(); }

@@ -214,6 +214,46 @@ static void interrupt(Ctx *c, int kind)
     *c = saved;
 }
 
+/* ---- where the time goes ----
+ * A thread of the host looks every millisecond at where the running guest thread last called from. That is the function
+ * that runs, or the one that it was called by when it calls nothing itself. */
+static volatile int resting;
+static struct { uint32_t at, times; } places[4096];
+static uint32_t looks, rests;
+static void *look(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        struct timespec t = {0, 1000000};
+        nanosleep(&t, NULL);
+        Ctx *c = rt_running;
+        if (!c) continue;
+        looks++;
+        if (resting) { rests++; continue; }
+        uint32_t at = c->lr;
+        for (uint32_t i = 0, k = (at >> 2) * 2654435761u >> 20; i < 16; i++, k = (k + 1) & 4095)
+            if (places[k].at == at || !places[k].times) { places[k].at = at; places[k].times++; break; }
+    }
+    return NULL;
+}
+void rt_profile_report(void)
+{
+    uint32_t n = looks;
+    if (n < 100) return;
+    rt_log("[slow] of %u looks, %u%% while nothing ran\n", (unsigned)n, (unsigned)(rests * 100 / n));
+    for (int k = 0; k < 14; k++) {
+        uint32_t best = 0;
+        for (uint32_t i = 1; i < 4096; i++) if (places[i].times > places[best].times) best = i;
+        if (places[best].times * 200 < n) break;
+        uint32_t at = places[best].at, w = at - 4 >= 0x80000000u && rt_is_ram(at) ? rt_mem_word(at - 4) : 0;
+        rt_log("[slow] %4.1f%% %s%s%s\n", (double)places[best].times * 100 / n, rt_name(at),
+               w >> 26 == 18 ? ", last called " : "", w >> 26 == 18 ? rt_name(rt_branch_target(w, at - 4)) : "");
+        places[best].times = 0;
+    }
+    memset(places, 0, sizeof places);
+    looks = rests = 0;
+}
+
 volatile uint32_t rt_idle_us, rt_renderer_wait_us;
 void rt_poll(Ctx *c)
 {
@@ -236,8 +276,10 @@ void rt_poll(Ctx *c)
         struct timespec t = {0, 200000};
         uint64_t from = rt_time_base();
         int behind = gx_busy();
+        resting = 1;
         if (behind) rt_rest(&since);         /* soon over */
         else { nanosleep(&t, NULL); since = 0; }
+        resting = 0;
         uint32_t us = (uint32_t)((rt_time_base() - from) * 4 / 243);
         rt_idle_us += us;
         if (behind) rt_renderer_wait_us += us;
@@ -294,6 +336,7 @@ static void report(void)
 {
     gx_report();
     audio_report();
+    rt_profile_report();
     rt_log("[state] %u retraces; the current thread is %08X\n", (unsigned)rt_retraces, rt_r32(CURRENT_THREAD));
     for (Thread *t = threads; t; t = t->next) {
         uint32_t k = t->context;
@@ -344,6 +387,7 @@ int rt_boot(const char *dir, unsigned seconds)
     pthread_attr_setstacksize(&a, 4 * HOST_STACK);
     if (pthread_create(&id, &a, first_thread, current)) return 1;
     pthread_detach(id);
+    if (!pthread_create(&id, NULL, look, NULL)) pthread_detach(id);
     for (unsigned s = 1;; s++) { /* reports go to the log early, and when a test ends */
         struct timespec t = {1, 0};
         nanosleep(&t, NULL);
