@@ -54,9 +54,8 @@ uint32_t rt_mfspr(Ctx *c, int n);
 void rt_mtspr(Ctx *c, int n, uint32_t v);
 
 /* ---- memory ----
- * MEM1 (24 MB, 0x80000000) and MEM2 (64 MB, 0x90000000), cached or not, in one 96 MB block: MEM2 starts at 32 MB.
+ * MEM1 (24 MB, 0x80000000) and MEM2 (64 MB, 0x90000000), cached or not, as far from each other as on the Wii (rt_memory.h).
  * The rest (hardware registers at 0xCC/0xCD, locked cache at 0xE0) has a bit of 0x2C000000 set and goes to rt_io_*. */
-#define RT_MEM_SIZE 0x06000000u
 #ifdef RT_GENERATED /* the game's code: set before it starts, so one look is enough for a function */
 extern uint8_t *const rt_mem;
 #else
@@ -72,7 +71,7 @@ static inline int rt_range(uint32_t a, uint32_t size)
     uint32_t top = a & 0x10000000u ? 0x04000000u : 0x01800000u, off = a & 0x0FFFFFFFu;
     return rt_is_ram(a) && off < top && size <= top - off;
 }
-static inline uint8_t *rt_ptr(uint32_t a) { return rt_mem + ((a & 0x03FFFFFFu) + ((a & 0x10000000u) >> 3)); }
+static inline uint8_t *rt_ptr(uint32_t a) { return rt_mem + (a & 0x1FFFFFFFu); }
 
 static inline uint16_t rt_swap16(uint16_t v) { return __builtin_bswap16(v); }
 static inline uint32_t rt_swap32(uint32_t v) { return __builtin_bswap32(v); }

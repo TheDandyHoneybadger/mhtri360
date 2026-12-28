@@ -34,6 +34,9 @@ GPRS = [1, *range(3, 13), 0]
 FPRS = [*range(F + 1, F + 14), *range(P + 1, P + 14)]
 HOST = re.compile(r"\b(rt_fault|rt_unimplemented|rt_syscall|rt_call|RT_LOOP|rt_mfspr|rt_mtspr|rt_small_data)\(c\b")
 LOCAL = re.compile(r"\bc->(r\[(?!2\]|13\])|f\[|ps1\[|cr\[|ca\b|ctr\b|so\b)")
+# They leave by a jump into a handler, or belong to the debugger, which isn't there: nothing comes back from them with
+# registers changed. Taken at their word they would put every function that could reach them on its guard.
+NO_RETURN = re.compile(r"^(ExPPC_LongJump|ExPPC_ThrowHandler|__throw$|TRK(Save|Restore)Extended|TRKLoadContext|InitMetroTRK)")
 HELPER = re.compile(r"^_*(save|rest)(gpr|fpr)_(\d+)$")
 
 _effects = lru_cache(1 << 18)(lambda w, small: tuple(x & ~emit.CONSTANT if i < 2 else x for i, x in enumerate(effects(w, small))))
@@ -149,6 +152,7 @@ class Flow:
                       for u in self.units.values() if p.names[u.start] not in p.replaced for n in u.insns.values())
         self.base = {r: v for r in (2, 13) if (v := self.small_data(r)) is not None}
         self.find_private()
+        self.worst = self.exposed()
         self.find_written()
         self.find_live()
         for u in self.units.values():
@@ -301,13 +305,24 @@ class Flow:
         own_lr: set[int] = set()
         late_lr = False
 
+        def pair_by_index(n: Insn, sym):
+            """psq_stx and psq_lx at a number in a register, as in a frame too large for psq_st."""
+            w = n.w
+            d, a, b, xo = bits(w, 6, 10), bits(w, 11, 15), bits(w, 16, 20), bits(w, 25, 30)
+            if w >> 26 != 4 or xo not in (6, 7) or bits(w, 21, 24) or d < 14 or not a or CONST + b not in sym:
+                return None
+            return {d + P: sym[CONST + b]}, a, xo == 7
+
+        CONST = 1000        # sym: a register's distance from r1 at entry; CONST + the register: its value
+
         def run(at: int, final: bool):
             nonlocal exits, read, late_lr
             dirty, sym = state[at]
             sym = dict(sym)
             for n in u.blocks[at]:
                 h = helper.get(n.pc)
-                s = self.save_of(n, h)
+                s = self.save_of(n, h) or pair_by_index(n, sym)
+                pair = not h and n.w >> 26 in (4, 56, 60)
                 if s and s[1] in sym:
                     regs, base = s[0], sym[s[1]]
                     if s[2]:
@@ -319,14 +334,16 @@ class Flow:
                                 saves.append((n.pc, regs))
                             if h:
                                 dirty |= LR
-                            if n.w >> 26 == 60 and final and dirty >> bits(n.w, 6, 10) + F & 1:
+                            if pair and final and dirty >> bits(n.w, 6, 10) + F & 1:
                                 read |= 1 << bits(n.w, 6, 10) + F
                             continue
                     elif all(slots.get(r) == {base + off} for r, off in regs.items()):
                         for r in regs:
                             dirty &= ~(1 << r)
-                            if n.w >> 26 == 56 and not h:
+                            if pair:
                                 dirty |= 1 << r - P + F
+                            elif F <= r < P:    # lfd leaves the other half undefined: SDK code saves no more (PSMTXConcat)
+                                dirty &= ~(1 << r - F + P)
                             sym.pop(r, None)
                         if final:
                             saves.append((n.pc, regs))
@@ -356,7 +373,9 @@ class Flow:
                     if op == 31 and bits(w, 21, 30) == 467 and (bits(w, 16, 20) << 5 | a) == 8:
                         dirty |= LR
                     new = None
-                    if op == 14 and a and a in sym:
+                    if op == 14 and not a and not n.small and n.pc not in self.p.linked:
+                        new = (CONST + d, sext(w & 0xFFFF, 16))
+                    elif op == 14 and a and a in sym:
                         new = (d, sym[a] + sext(w & 0xFFFF, 16))
                     elif op == 37 and a == 1 and 1 in sym:
                         new = (1, sym[1] + sext(w & 0xFFFF, 16))
@@ -366,13 +385,14 @@ class Flow:
                         new = (d, 0)
                     for r in names(put & 0xFFFFFFFF):
                         sym.pop(r, None)
+                        sym.pop(CONST + r, None)
                     if new:
                         sym[new[0]] = new[1]
                         if new[0] == 1:
                             put &= ~R1
                 elif n.kind in ("call", "tail"):
                     for r in list(sym):
-                        if r < 14 and r != 1 or put >> r & 1:
+                        if r >= CONST or r < 14 and r != 1 or put >> r & 1:
                             sym.pop(r)
                 dirty |= put & guard
                 if n.kind in ("ret", "tail"):
@@ -435,12 +455,34 @@ class Flow:
             u = todo.popleft()
             waiting.discard(u)
             keep, live = self.privacy(u)
+            if NO_RETURN.match(self.p.names[u.start]):
+                keep = live = 0
             keep, live = keep | u.keep, live | u.live
             if (keep, live) != (u.keep, u.live):
                 u.keep, u.live = keep, live
                 for k in u.callers - waiting:
                     waiting.add(k)
                     todo.append(k)
+
+    def exposed(self, most: int = 40) -> list[str]:
+        """The functions that break the convention by themselves, those that the most others suffer from first."""
+        out = []
+        for u in self.units.values():
+            own = u.keep | u.live
+            for n in u.insns.values():
+                if n.kind in ("call", "tail"):
+                    own &= ~((n.to.unit.keep | n.to.unit.live) if n.to.kind == "u" else NONVOLATILE if n.to.kind == "x" else 0)
+            if own and u.entry not in self.helpers:
+                seen, todo = {u}, [u]
+                while todo:
+                    for k in todo.pop().callers:
+                        if k not in seen and (k.keep | k.live | k.sealed) & own:
+                            seen.add(k)
+                            if (k.keep | k.live) & own:
+                                todo.append(k)
+                regs = " ".join(place(r).replace("[", "").replace("]", "") for r in names(own))
+                out.append((len(seen) - 1, f"{self.p.names[u.start]}: {len(seen) - 1} others, {regs[:120]}"))
+        return [s for n, s in sorted(out, key=lambda x: -x[0])[:most] if n]
 
     # ---- what a function may change ----
     def find_written(self) -> None:

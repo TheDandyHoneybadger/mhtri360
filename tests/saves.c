@@ -25,6 +25,15 @@ FN("relay") "stwu 1,-0x10(1)\n mflr 0\n stw 0,0x14(1)\n lis 12,table@ha\n lwz 12
 /* more arguments than go as C's; the one between sets the first alone */
 FN("eight") "add 3,3,4\n add 3,3,5\n add 3,3,6\n add 3,3,7\n add 3,3,8\n slwi 9,9,4\n add 3,3,9\n slwi 10,10,8\n add 3,3,10\n blr\n" END("eight")
 FN("seven") "li 3,1\n b eight\n" END("seven")
+/* void half(float *p): saves one half of the registers and uses both, as the SDK's PSMTXConcat */
+FN("half")
+"stwu 1,-0x40(1)\n psq_l 0,0(3),0,0\n stfd 14,8(1)\n stfd 31,0x28(1)\n psq_l 31,8(3),0,0\n ps_add 14,0,31\n ps_mul 31,14,14\n"
+"psq_st 31,0(3),0,0\n psq_st 14,8(3),0,0\n lfd 14,8(1)\n lfd 31,0x28(1)\n addi 1,1,0x40\n blr\n" END("half")
+/* u32 wide(float *p, u32 a): a frame that psq_st doesn't reach over; keeps r30, r31 and f31 over the one above */
+FN("wide")
+"stwu 1,-0x1040(1)\n mflr 0\n stw 0,0x1044(1)\n stfd 31,0x1030(1)\n li 0,0x1038\n psq_stx 31,1,0,0,0\n stw 31,0x102C(1)\n stw 30,0x1028(1)\n"
+"mr 31,3\n mr 30,4\n psq_l 31,0(3),0,0\n bl half\n psq_l 0,0(31),0,0\n ps_sub 31,0,31\n psq_st 31,0(31),0,0\n addi 3,30,5\n"
+"li 0,0x1038\n psq_lx 31,1,0,0,0\n lfd 31,0x1030(1)\n lwz 31,0x102C(1)\n lwz 30,0x1028(1)\n lwz 0,0x1044(1)\n mtlr 0\n addi 1,1,0x1040\n blr\n" END("wide")
 /* u32 outer(u32 a, u32 b, float *out): keeps pairs over a call */
 FN("outer")
 "stwu 1,-0x70(1)\n mflr 0\n stw 0,0x74(1)\n stfd 31,0x60(1)\n psq_st 31,0x68(1),0,0\n stmw 26,0x40(1)\n"
@@ -35,6 +44,7 @@ FN("outer")
 ".section .rodata\n.align 2\ntable: .long first, second\n.section .text\n");
 u32 inner(u32 a, u32 b); u32 outer(u32 a, u32 b, float *out); u32 thunk(u32 which, u32 a, u32 b);
 u32 relay(u32 none, u32 a, u32 b); u32 seven(u32 none, u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g);
+u32 wide(float *p, u32 a);
 
 static u32 plain(u32 a, u32 b)                /* what inner comes to */
 {
@@ -61,6 +71,11 @@ void guest_main(void)
         results[n++] = outer(i * 40, 9, pair) == (want + i * 40) << 2 && p[2] == (float)(2 * i) && p[3] == (float)(2 * i) - 1.f;
     }
     results[n++] = relay(0, 70, 8) == 62;
+    {
+        volatile float *p = pair;
+        p[0] = 1.f; p[1] = 2.f; p[2] = 3.f; p[3] = 5.f;
+        results[n++] = wide(pair, 37) == 42 && p[0] == 15.f && p[1] == 47.f && p[2] == 4.f && p[3] == 7.f;
+    }
     results[n++] = seven(0, 2, 3, 4, 5, 6, 7, 8) == 21 + (7 << 4) + (8 << 8);
     results[n++] = thunk(0, 50, 8) == 42 && thunk(1, 50, 8) == 232;
 }

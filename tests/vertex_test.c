@@ -4,6 +4,7 @@
 #include <stdio.h>
 void audio_report(void) {}
 void rt_profile_report(void) {}
+#include "rt_memory.h"
 uint8_t *rt_mem;
 uint64_t rt_io_read(uint32_t a, int n) { (void)a; (void)n; abort(); }
 void rt_io_write(uint32_t a, uint64_t v, int n) { (void)a; (void)v; (void)n; abort(); }
@@ -35,7 +36,7 @@ int main(void)
 {
     static uint8_t stream[8192];
     int cases = 0;
-    rt_mem = calloc(1, RT_MEM_SIZE);
+    rt_mem = rt_reserve();
     static uint32_t out[4096];
     static Job job;
     if (!start_jobs(0)) return 1;

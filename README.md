@@ -122,7 +122,7 @@ jogo, então lá as imagens passam pelo kernel e os saves ficam em `cache:\nand`
 - Os registradores de hardware só guardam o que é escrito, salvo os poucos em que o código espera.
 - Gráficos: a cópia do buffer de profundidade, as leituras de pixels pela CPU e o *emboss* ainda não são feitos.
 - Rede não tem dispositivo: o jogo recebe "não existe". O alto-falante do Wii Remote não toca.
-- A conta de endereço de cada acesso à memória do Wii ainda leva três instruções; reservar os endereços a reduziria a uma.
+- `exposed_by`, no `report.json`, lista as funções que estragam registradores dos outros: quem as chama perde as variáveis locais.
 
 ## Licença
 

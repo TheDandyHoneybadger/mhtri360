@@ -465,10 +465,13 @@ def test_saves(d: Path) -> None:
         text = code[code.index("/* outer */"):]
         if re.search(r"l\.r\[2[67]\] = rt_rs32", text[:text.index("\n}\n")]):
             raise SystemExit("outer still restores registers that are its own")
+        text = code[code.index("/* wide */"):]
+        if re.search(r"c->(r\[3[01]\]|f\[31\]|ps1\[31\])", text[:text.index("\n}\n")]):
+            raise SystemExit("wide passes on registers that are its own")
         for host, (cc, emu) in HOSTS.items():
             run(*cc, *WARN, f"-I{gen}", "-o", d / "saves", *gen.glob("*.c"), *CORE, ALONE, ROOT / "tests/host.c", "-lpthread", "-lm")
             got = run(*emu, d / "saves", gen / "image.bin", results).split()
-            if [int(x, 16) for x in got[:34]] != [1] * 33 + [0]:
+            if [int(x, 16) for x in got[:35]] != [1] * 34 + [0]:
                 raise SystemExit(f"saved registers {opt} on {host}: {got[:32]}")
     print("saved registers: kept over calls, as the game's compiler saves them")
 

@@ -227,7 +227,7 @@ def generate(p: Program, out: Path, per_file: int, modules: list[ModuleProgram] 
         "functions": len(p.funcs), "extra_entries": len(p.entries), "files": files, "replaced": hle,
         "text_bytes": text, "covered_bytes": sum(4 * len(w) for w in p.code.values()),
         "untranslated": untranslated(p), "modules": module_report,
-        "own_registers": p.flow.kept, "unknown_targets": [f"0x{t:08X}" for t in sorted(p.unknown_targets)],
+        "own_registers": p.flow.kept, "exposed_by": p.flow.worst, "unknown_targets": [f"0x{t:08X}" for t in sorted(p.unknown_targets)],
     }
 
 

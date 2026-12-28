@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+#include "rt_memory.h"
 uint8_t *rt_mem;
 int thp_decode(const uint8_t *data, uint32_t room, uint8_t *const plane[3], const uint32_t space[3]);
 

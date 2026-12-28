@@ -1,5 +1,6 @@
 /* Guest memory, calls by address and the slow paths of ppc_rt.h. */
 #include "ppc_rt.h"
+#include "rt_memory.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,10 +48,7 @@ void rt_rest(uint32_t *since)
 
 int rt_init(void)
 {
-    if (!rt_mem) { /* vectors, and the GPU's tiles, want its alignment to be the guest's */
-        uint8_t *m = calloc(1, RT_MEM_SIZE + 128);
-        if (m) rt_mem = m + (-(uintptr_t)m & 127);
-    }
+    if (!rt_mem) rt_mem = rt_reserve();
     return rt_mem != NULL;
 }
 

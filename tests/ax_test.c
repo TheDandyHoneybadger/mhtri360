@@ -4,6 +4,7 @@
 #include "rt_audio.h"
 #include <stdio.h>
 
+#include "rt_memory.h"
 uint8_t *rt_mem;
 static uint32_t seed = 1;
 static uint32_t any(uint32_t n) { seed = seed * 1664525 + 1013904223; return (seed >> 9) % n; }
@@ -15,7 +16,7 @@ int main(void)
     enum { SAMPLES = 0x10100000, VOICES = 0x80200000, BUFFERS = 0x90300000, TABLE = 0x80300000, VOICE = 0x140 };
     static const uint8_t formats[4] = {0, 0, 0x0A, 0x19};
     uint32_t hash = 2166136261u, played = 0;
-    rt_mem = calloc(1, 96u << 20);
+    rt_mem = rt_reserve();
     if (!rt_mem) return 1;
     for (uint32_t i = 0; i < 0x40000; i++) w16(SAMPLES + i * 2, any(65536));
     for (uint32_t i = 0; i < 0x1000; i++) w16(TABLE + i * 2, any(65536));
