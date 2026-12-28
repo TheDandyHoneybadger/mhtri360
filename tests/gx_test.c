@@ -2,13 +2,17 @@
  * this PC's OpenGL, and the pixels are compared with integer arithmetic done here. With a folder as its argument,
  * every shader made is left there, for spirv-val and the console's compiler. */
 #define gpu_program gpu_program_kept /* see below */
+#define gpu_present gpu_present_seen
 #include "../runtime/gx_fifo.c"
 #undef gpu_program
+#undef gpu_present
+#include "replay.h"
 #define GL_GLEXT_PROTOTYPES
 #include <GL/gl.h>
 #include <GL/glext.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <unistd.h>
 void audio_report(void) {}
 void rt_profile_report(void) {}
 
@@ -33,6 +37,16 @@ GpuProgram *gpu_program_kept(const uint32_t *vs, uint32_t vn, const uint32_t *ps
     made++;
     return gpu_program(vs, vn, ps, pn, a, n, stride);
 }
+
+static uint8_t shown_[4][GPU_HEIGHT][GPU_WIDTH][4]; /* the last pictures */
+static uint32_t shows;
+void gpu_present(uint32_t, float, int, int);
+void gpu_present_seen(uint32_t argb, float z, int color, int depth)
+{
+    glReadPixels(0, 0, GPU_WIDTH, GPU_HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, shown_[shows++ & 3]);
+    gpu_present(argb, z, color, depth);
+}
+int rt_kept_file(const char *name, char *out, size_t room) { (void)name; return snprintf(out, room, "/tmp/gx_test_%d.bin", (int)getpid()) < (int)room; }
 
 static uint8_t stream[1 << 20];
 static uint32_t len;
@@ -583,6 +597,73 @@ static void together(void)
     printf("draws together: %u parts in %u, the same picture as in %u\n", parts, sent[0], sent[1]);
 }
 
+static void loaded_again(void) /* a texture, a copy over it, and the same texture loaded there once more */
+{
+    static const int orange[4] = {240, 120, 10, 255};
+    enum { AT = 0x344000, BYTES = 64 * 64 * 4 };
+    static uint8_t texture[BYTES];
+    for (uint32_t i = 0; i < BYTES; i++) texture[i] = i % 64 < 32 ? (i & 1 ? (uint8_t)orange[0] : 255) : (uint8_t)orange[i & 1 ? 2 : 1];
+    for (int k = 0; k < 3; k++) {            /* 1: the copy; 0 and 2: the texture */
+        if (k != 1) memcpy(rt_mem + AT, texture, BYTES);
+        setup();
+        if (k == 1) { BP(0x49, 0); BP(0x4A, 63 | 63 << 10); BP(0x4B, AT >> 5); BP(0x52, 6 << 4); BP(0x66, 0); }
+        BP(0x66, 0);
+        texture_map(0, AT, 64, 64, 6, 0);
+        BP(0, 1 | 1 << 4); BP(0x28, 0x40); BP(0xC0, 0x08FFF8); BP(0xC1, 0x08FFC0);
+        quad(400, 300, 64, 64, -1, 0xFFFFFFFF);
+        go();
+        if (k != 1) expect("a texture that comes back", 430, 330, orange[0], orange[1], orange[2], 255, 2);
+    }
+}
+
+/* A picture kept in a file and drawn again from it, the memory it came from cleared meanwhile: gx_record.c */
+static void recorded(void)
+{
+    static uint8_t want[GPU_HEIGHT][GPU_WIDTH][4];
+    char path[64];
+    enum { TEXELS = 0x350000, PLACES = 0x361000, LIST = 0x370FE0 };
+    for (uint32_t i = 0; i < 0x1000; i++) rt_mem[TEXELS + i] = (uint8_t)rnd();
+    gx_texture_changed();
+    for (int k = 0; k < 4; k++) {
+        random_scene(150);
+        for (uint32_t i = 0; i < 256; i++) for (uint32_t j = 0; j < 3; j++) { /* and a list of indices, both in the memory */
+            uint32_t v = RT_BE(32, rt_u32(j == 2 ? -1.f : (float)(rnd() % 400)));
+            memcpy(rt_mem + PLACES + 12 * i + 4 * j, &v, 4);
+        }
+        uint8_t *list = rt_mem + LIST;
+        for (uint32_t i = 0; i < 64; i++) list[i] = 0;
+        list[0] = 0x92; list[2] = 30;
+        for (uint32_t i = 0; i < 30; i++) list[3 + i] = (uint8_t)rnd();
+        CP(0x50, 2 << 9); CP(0x60, 0); CP(0x72, 1 | 4 << 1); CP(0xA0, PLACES); CP(0xB0, 12);
+        BP(0x28, 0); BP(0xC0, 0x08FFF2); tev_reg_(1, 0, (const int[4]){200, 90, 20, 255});
+        w8(0x40); w32(LIST); w32(64);
+        BP(0x4F, 0); BP(0x50, 0x60); BP(0x51, 0xFFFFFF); BP(0x40, 1 | 7 << 1 | 1 << 4); BP(0x41, 0x18); BP(0x49, 0); BP(0x4A, 639 | 455 << 10);
+        BP(0x52, 1 << 14 | 1 << 11);
+        BP(0x4F, 0);
+        /* as the renderer's thread does */
+        if (!k) gx_record_ask();
+        if (!gx_recording && gx_record_wanted()) record_start();
+        uint32_t left = run(stream, len, 0);
+        if (gx_recording) {
+            gx_record_part('G', 0, stream, len - left);
+            if (count.frames - record_from >= 2) { flush(); gx_record_end(); memcpy(want, shown_[(shows - 1) & 3], sizeof want); }
+        }
+        len = 0;
+    }
+    check("the record ended", !gx_recording);
+    memset(rt_mem + TEXELS, 0, LIST + 64 - TEXELS);
+    memset(xf, 0, sizeof xf);
+    memset(cp, 0, sizeof cp);
+    memset(bp, 0, sizeof bp);
+    fmt_vat = -1;
+    rt_kept_file("", path, sizeof path);
+    shows = 0;
+    check("the record is whole", replay(path));
+    remove(path);
+    check("two pictures in the record", shows == 2);
+    check("the same picture from the record", !memcmp(want, shown_[1], sizeof want));
+}
+
 static void many_shaders(void) /* the features that random colours don't reach, for the compilers */
 {
     for (int n = 0; n < 60; n++) {
@@ -631,6 +712,8 @@ int main(int argc, char **argv)
     buttons();
     middle_copy();
     together();
+    loaded_again();
+    recorded();
     many_shaders();
     check("every shader was made", !gpu_failures());
     check("OpenGL has no errors", glGetError() == GL_NO_ERROR);

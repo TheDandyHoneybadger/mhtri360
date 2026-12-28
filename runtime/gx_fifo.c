@@ -1083,9 +1083,27 @@ static int apart(void) /* why the current draws can't go with those held; -1 if 
 }
 
 static int never_together;                   /* tests: each by itself */
+static void record_batch(void) /* the memory that its vertices come from */
+{
+    static Places at;
+    for (const Piece *q = pieces + pieces_used, *end = q + batch.pieces; q < end; q++) {
+        const Format *f = &formats[q->format];
+        gx_record_memory(0x80000000u + (uint32_t)(q->p - rt_ptr(0x80000000u)), q->p >= copied && q->p < copied + INLINE ? 0 : q->n * f->size);
+        for (uint32_t i = 0, n; i < q->n; i += n) {
+            n = q->n - i < AHEAD ? q->n - i : AHEAD;
+            find(f, 0, sources[q->source], q->p + i * f->size, n, 0, &at);
+            for (int s = 0; s < f->step_count; s++)
+                if (f->steps[s].mode) for (uint32_t k = 0; k < n; k++) {
+                    uintptr_t off = (uintptr_t)at.from[s][k] - (uintptr_t)rt_ptr(0x80000000u);
+                    if (off < 0x20000000) gx_record_memory(0x80000000u + (uint32_t)off, f->steps[s].bytes);
+                }
+        }
+    }
+}
 static void hold(void)
 {
     if (!batch.indices) { batch.vertices = batch.words = batch.pieces = 0; return; }
+    if (gx_recording) record_batch();
     if (dirty & D_PIXEL) { pixel_key(); dirty |= D_TEXTURE | D_CONST_PS | D_VERTEX; }
     if (dirty & D_TEXTURE) { textures(); dirty |= D_CONST_PS | D_VERTEX; }
     if (dirty & (D_VERTEX | D_FORMAT)) {
@@ -1133,6 +1151,7 @@ static void hold(void)
         }
         for (Piece *q = pieces + pieces_used, *end = q + batch.pieces; q < end; q++) q->row = (uint8_t)(3 * row_);
         pieces_used += batch.pieces;
+        if (never_together) post();          /* while the registers are still the draw's: tests/gx_replay.c tells them */
     }
     batch.vertices = batch.indices = batch.words = batch.pieces = 0;
 }
@@ -1267,6 +1286,7 @@ static void copy(uint32_t trigger)
         if (w >= 320 && h >= 200 && (float)528 * ny <= GPU_ROWS + 8) { scale_x = nx; scale_y = ny; } /* the next one fills the screen */
         gx_texture_frame();
         count.frames++;
+        if (gx_recording) gx_record_again();
         uint64_t t = now_us();
         if (count.frames <= 5 || count.frames == 60) rt_log("[gx] picture %u: %u draws, %u shaders so far\n", count.frames, frame_draws, count.programs);
         frame_draws = 0;
@@ -1338,6 +1358,7 @@ static void write_bp(uint32_t v)
     case 0x65: {
         uint32_t addr = 0x80000000u | (bp[0x64] & 0xFFFFFF) << 5, to = (n & 0x3FF) << 9, size = (n >> 10 & 0x7FF) << 5;
         if (size > sizeof tmem - to) size = sizeof tmem - to;
+        if (gx_recording) gx_record_memory(addr, size);
         if (rt_range(addr, size) && memcmp(tmem + to, rt_ptr(addr), size)) { changed(D_TEXTURE); memcpy(tmem + to, rt_ptr(addr), size); gx_palettes_changed(); }
         return;
     }
@@ -1414,11 +1435,15 @@ static uint32_t run(const uint8_t *p, uint32_t size, int depth)
             if (left < 5) break;
             uint32_t array = 12 + ((op - 0x20) >> 3), i = be2(p + 1), v = be2(p + 3), n = (v >> 12) + 1;
             uint32_t addr = 0x80000000u | (cp[0xA0 + array] + i * (cp[0xB0 + array] & 0xFF));
-            if (rt_range(addr, 4 * n)) for (uint32_t k = 0; k < n; k++) write_xf((v & 0xFFF) + k, be4(rt_ptr(addr) + 4 * k));
+            if (rt_range(addr, 4 * n)) {
+                if (gx_recording) gx_record_memory(addr, 4 * n);
+                for (uint32_t k = 0; k < n; k++) write_xf((v & 0xFFF) + k, be4(rt_ptr(addr) + 4 * k));
+            }
             p += 5;
         } else if (op == 0x40) {
             if (left < 9) break;
             uint32_t addr = 0x80000000u | (be4(p + 1) & 0x1FFFFFE0), n = be4(p + 5);
+            if (gx_recording) gx_record_memory(addr, n);
             if (depth < 1 && rt_range(addr, n)) run(rt_ptr(addr), n, depth + 1);
             p += 9;
         } else if (op >= 0x80 && op < 0xC0) {
@@ -1436,6 +1461,35 @@ static uint32_t run(const uint8_t *p, uint32_t size, int depth)
         }
     }
     return (uint32_t)(end - p);
+}
+
+/* ---- a picture in a file: see gx_record.c ---- */
+static uint32_t record_from;                 /* the picture during which it began */
+static void record_words(int kind, const void *words, uint32_t n)
+{
+    const uint8_t *p = words;
+    for (uint32_t i = 0, k; i < n; i += k) {
+        uint32_t be_[256];
+        k = n - i < 256 ? n - i : 256;
+        for (uint32_t j = 0; j < k; j++) { memcpy(&be_[j], p + 4 * (i + j), 4); be_[j] = RT_BE(32, be_[j]); }
+        gx_record_part(kind, i, be_, 4 * k);
+    }
+}
+static void record_start(void)
+{
+    flush();
+    if (!gx_record_begin()) return;
+    const float scale[2] = {scale_x, scale_y};
+    dirty = D_ALL;                           /* all that is used is looked at again, and so found */
+    record_from = count.frames;
+    record_words('C', cp, 256);
+    record_words('B', bp, 256);
+    record_words('b', &bp_mask, 1);
+    record_words('X', xf, 0x1100);
+    record_words('R', tev_reg, 16);
+    record_words('K', tev_konst, 16);
+    record_words('S', scale, 2);
+    gx_record_part('T', 0, tmem, sizeof tmem);
 }
 
 /* ---- the renderer's thread ---- */
@@ -1483,7 +1537,12 @@ static void *renderer(void *arg)
         rd += n;
         STORE(freed, rd);
         have += n;
+        if (!gx_recording && gx_record_wanted()) record_start();
         uint32_t left = run(data, have, 0);
+        if (gx_recording) { /* the rest of this picture, and all of the next */
+            gx_record_part('G', 0, data, have - left);
+            if (count.frames - record_from >= 2) { flush(); gx_record_end(); }
+        }
         memmove(data, data + have - left, left);
         have = left;
     }

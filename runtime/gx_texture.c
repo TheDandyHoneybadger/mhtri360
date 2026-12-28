@@ -147,12 +147,14 @@ int gx_texture(const GxTexture *t, GxTextureUse *use)
 {
     uint32_t bytes = total(t), pal = 0;
     if (!bytes || t->width > MAX_SIDE || t->height > MAX_SIDE || !rt_is_ram(0x80000000u | t->addr) || !rt_range(0x80000000u | t->addr, bytes)) return 0;
+    if (gx_recording) gx_record_memory(0x80000000u | t->addr, bytes);
     const uint8_t *from = rt_ptr(0x80000000u | t->addr);
     *use = (GxTextureUse){NULL, COPY_NONE, {1, 1}, {0, 0}};
     for (int i = 0; i < COPIES; i++)
         if (copies[i].texture && copies[i].addr == t->addr) {
             if (hash_of(from, copies[i].bytes) != copies[i].hash) break; /* the game has written there since */
             copies[i].used = frame;
+            if (gx_recording) gx_record_part('Y', t->addr, &copies[i].kind, 1); /* what it shows isn't in the memory */
             *use = (GxTextureUse){copies[i].texture, copies[i].kind, {copies[i].rect[0], copies[i].rect[1]}, {copies[i].rect[2], copies[i].rect[3]}};
             return 1;
         }
@@ -288,7 +290,14 @@ void gx_texture_copied(uint32_t addr, uint32_t bytes, GpuTexture *t, uint8_t kin
             copies[i].bytes = bytes;
             copies[i].kind = kind;
             memcpy(copies[i].rect, rect, sizeof copies[i].rect);
-            copies[i].hash = hash_of(rt_ptr(0x80000000u | addr), bytes);
+            /* On the Wii the copy takes the place of what was there. Here it is on the GPU, but bytes that no texture has
+             * go there: else a texture that is loaded again where it was before the copy would be taken for the copy. */
+            uint8_t *there = rt_ptr(0x80000000u | addr);
+            for (uint32_t k = 0, mark = addr * 0x9E3779B1u | 1; k < 32 && k + 4 <= bytes; k += 4, mark = mark * 0x01000193u + 77) {
+                uint32_t v = RT_BE(32, mark);        /* the same in a record of gx_record.c */
+                memcpy(there + k, &v, 4);
+            }
+            copies[i].hash = hash_of(there, bytes);
         }
 }
 

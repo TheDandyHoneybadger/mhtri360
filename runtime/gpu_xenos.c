@@ -164,6 +164,19 @@ void dev_texture_level(GpuTexture *t, uint32_t level, const void *data, uint32_t
     xsdk_texture_upload(&t->t, level, data, row_bytes);
     if (level + 1 == t->t.levels) xsdk_gpu_invalidate(t->t.address, t->t.size_bytes);
 }
+static GpuTexture *blank(void) /* white, from the first draws on: there is room for it then */
+{
+    static GpuTexture white;
+    static int made;
+    if (!made) {
+        static uint32_t texels[4 * 4];
+        for (int i = 0; i < 16; i++) texels[i] = 0xFFFFFFFFu;
+        made = 1;
+        dev_texture(&white, GPU_RGBA8, 4, 4, 1);
+        dev_texture_level(&white, 0, texels, 16);
+    }
+    return &white;
+}
 void dev_texture_free(GpuTexture *t)
 {
     if (!t->serial) return;
@@ -352,11 +365,13 @@ void dev_draw(const GpuDraw *d)
         xsdk_gpu_set_viewport(d->viewport[0], d->viewport[1], d->viewport[2], d->viewport[3], d->viewport[4], d->viewport[5]);
     if (all || memcmp(d->scissor, old.scissor, sizeof d->scissor))
         xsdk_gpu_set_scissor((uint32_t)d->scissor[0], (uint32_t)d->scissor[1], (uint32_t)d->scissor[2], (uint32_t)d->scissor[3]);
+    (void)blank();
     for (int i = 0; i < 8; i++) {
         int slot = d->program->slot[i];
         if (slot < 0 || slot >= 8 || !(d->tex_mask >> i & 1)) continue;
         uint32_t key = 1u | d->tex[i].wrap_s << 1 | d->tex[i].wrap_t << 3 | d->tex[i].linear << 5 | d->tex[i].mip << 6;
         GpuTexture *t = d->tex[i].texture;
+        if (!t->serial) t = blank();         /* there was no room for it: not what the slot had, which is another's */
         if (!t->serial) continue;
         if (slots[slot].serial == t->serial && slots[slot].key == key) continue;
         static XsdkSamplerState samplers[256];

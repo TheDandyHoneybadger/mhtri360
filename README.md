@@ -37,7 +37,12 @@ A `saida_xbox360` fica só com o que o console usa: `default.xex`, `image.bin`, 
 seu jogo: não envie nem distribua. No console, o jogo cria ao lado a pasta `nand` (os saves), o `shaders.bin` e o
 `default.log`. Ao atualizar, copie por cima e deixe a `nand` do console onde está.
 
-Se algo falhar, envie o `default.log`. Há também um teste no PC: arraste o disco em cima do `tools/diagnostico.bat`, e a
+Se algo falhar, envie o `default.log`. Se algo **aparecer errado na tela**, aperte os dois analógicos ao mesmo tempo, com o
+erro à vista: o controle vibra, e o jogo grava ao lado do `default.log` o `quadro.bin`, com tudo o que desenha aquela cena.
+Zipado, ele deixa refazer a cena em um PC (`tests/gx_replay.c`) e ver qual desenho está errado e por quê. Ele contém partes do
+jogo: mande só a quem vai cuidar do erro. No Xenia, os dois ficam na pasta `cache`.
+
+Há também um teste no PC: arraste o disco em cima do `tools/diagnostico.bat`, e a
 pasta `diagnostico` recebe o relatório da recompilação, o log de 90 segundos de jogo, imagens e o primeiro minuto de som.
 
 Os botões seguem a posição que têm no Classic Controller, e a tela mostra os do Xbox 360:

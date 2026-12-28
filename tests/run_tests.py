@@ -35,7 +35,7 @@ from emit import effects, simple  # noqa: E402
 PPC = "powerpc-linux-gnu-"
 QEMU = ["qemu-ppc", "-cpu", "7447a"]
 GUEST = [f"-I{ROOT / 'tests'}", "-fno-asynchronous-unwind-tables", "-mcpu=750", "-ffreestanding", "-fno-pic", "-fno-builtin", "-fno-jump-tables"]
-CORE = [ROOT / "runtime" / f"{n}.c" for n in ("rt_core", "rt_hw", "gx_fifo", "gx_shader", "gx_texture", "gx_icon", "gpu_queue", "rt_audio", "ax_mix", "gpu_none")]
+CORE = [ROOT / "runtime" / f"{n}.c" for n in ("rt_core", "rt_hw", "gx_fifo", "gx_shader", "gx_texture", "gx_record", "gx_icon", "gpu_queue", "rt_audio", "ax_mix", "gpu_none")]
 ALONE = ROOT / "tests/alone.c"
 WARN = ["-O2", "-Wall", "-Werror", "-Wno-unused-label", "-Wno-psabi", f"-I{ROOT / 'runtime'}"]
 HOSTS = {"x86": (["gcc", "-ffp-contract=off"], []),
@@ -687,8 +687,8 @@ def test_cache(d: Path) -> None:
 
 def test_graphics(d: Path) -> None:
     exe = d / "gx_test"
-    src = [ROOT / "tests/gx_test.c", ALONE, *(ROOT / "runtime" / f"{n}.c" for n in ("gx_shader", "gx_texture", "gx_icon", "gpu_queue", "gpu_gl"))]
-    parts = [ALONE, *(ROOT / "runtime" / f"{n}.c" for n in ("gx_shader", "gx_texture", "gx_icon", "gpu_queue", "gpu_none"))]
+    src = [ROOT / "tests/gx_test.c", ALONE, *(ROOT / "runtime" / f"{n}.c" for n in ("gx_shader", "gx_texture", "gx_record", "gx_icon", "gpu_queue", "gpu_gl"))]
+    parts = [ALONE, *(ROOT / "runtime" / f"{n}.c" for n in ("gx_shader", "gx_texture", "gx_record", "gx_icon", "gpu_queue", "gpu_none"))]
     for name, (cc, emu) in {"x86": HOSTS["x86"], "ppc": HOSTS["ppc"], "ppc with vectors": ([PPC + "gcc", "-static", "-ffp-contract=off", "-mcpu=7400", "-maltivec"], QEMU)}.items():
         run(*cc, "-std=gnu17", *WARN, "-Wno-psabi", "-o", d / "vertex_test", ROOT / "tests/vertex_test.c", *parts, "-lm", "-lpthread")
         print(f"graphics ({name}): {run(*emu, d / 'vertex_test').strip()}, as one number at a time")
@@ -696,6 +696,7 @@ def test_graphics(d: Path) -> None:
         print("graphics: SKIPPED, no OpenGL to build with (libegl-dev, libgl-dev)")
         return
     run("gcc", "-std=gnu17", "-O1", *WARN, f"-I{ROOT / 'runtime'}", "-o", exe, *src, "-lEGL", "-lGL", "-lm")
+    run("gcc", "-std=gnu17", "-O1", *WARN, f"-I{ROOT / 'runtime'}", "-o", d / "gx_replay", ROOT / "tests/gx_replay.c", *src[1:], "-lEGL", "-lGL", "-lm")
     for how, args in (("alone", []), ("with two threads for the vertices", ["-", "2"])):
         r = subprocess.run([exe, *args], capture_output=True, text=True, timeout=300)
         if r.returncode == 77:

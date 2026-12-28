@@ -173,3 +173,13 @@ int gx_finished(void);                   /* takes the end-of-frame interrupt */
 int gx_token(uint16_t *token);           /* takes the token interrupt, and its value */
 void gx_report(void);
 void audio_report(void);                 /* rt_audio.c */
+
+/* gx_record.c */
+extern int gx_recording;
+void gx_record_ask(void);                /* from any thread */
+int gx_record_wanted(void);
+int gx_record_begin(void);
+void gx_record_part(int kind, uint32_t addr, const void *data, uint32_t bytes);
+void gx_record_memory(uint32_t addr, uint32_t bytes); /* that a draw needs */
+void gx_record_again(void);
+void gx_record_end(void);
