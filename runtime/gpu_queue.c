@@ -22,6 +22,7 @@ typedef struct {
     float f;
 } Command;
 
+volatile uint32_t gpu_textures_refused, gpu_texture_pages;
 int gpu_direct;                              /* tests: without a thread */
 static uint8_t *ring;
 static uint32_t wr, held;                    /* the renderer's: written, and the bytes of textures sent */
@@ -167,7 +168,8 @@ void gpu_texture_level(GpuTexture *t, uint32_t level, const void *data, uint32_t
 {
     for (uint32_t since = 0; held + bytes - LOAD(held_done) > HELD && held != LOAD(held_done);) rt_rest(&since);
     void *copy = malloc(bytes);
-    if (!copy) return;
+    for (uint32_t since = 0; !copy && held != LOAD(held_done); copy = malloc(bytes)) rt_rest(&since); /* those sent before leave room */
+    if (!copy) { __atomic_fetch_add(&gpu_textures_refused, 1, __ATOMIC_ACQ_REL); return; }
     memcpy(copy, data, bytes);
     held += bytes;
     Command *c = command(LEVEL, 0, NULL);

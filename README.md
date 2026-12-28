@@ -82,7 +82,8 @@ python3 tests/run_tests.py
   toca o hardware (`config/replace.txt`): contextos, interrupções, tempo e as chamadas ao IOS.
 - Cada thread do jogo tem uma thread do host, e só uma roda por vez (`runtime/rt_os.c`).
 - O disco é a pasta extraída, e a NAND é a pasta `nand` ao lado dela (`runtime/rt_ios.c`). O teste no PC usa outra,
-  `nand_teste`.
+  `nand_teste`. Um save é escrito em `nand/tmp` e copiado para a pasta final, porque o console não move arquivos entre pastas; o
+  log mostra `[ios] saved` quando dá certo e `[ios] can't` quando não dá.
 - Gráficos: `runtime/gx_fifo.c` lê, em uma thread própria, os comandos que o jogo manda ao GX, inclusive as *display
   lists*. `gx_shader.c` escreve em SPIR-V um shader para cada combinação de luzes, coordenadas e TEV, e no console o xsdk
   o compila na primeira vez que aparece. Os vértices são decodificados por mais duas threads, e outra

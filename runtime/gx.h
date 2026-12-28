@@ -51,6 +51,8 @@ void gpu_copy(GpuTexture *to, int x, int y, int width, int height); /* the targe
 void gpu_present(uint32_t clear_argb, float clear_depth, int clear_color, int clear_z); /* shows the picture */
 void gpu_times(uint32_t *busy, uint32_t *showing);  /* us of the GPU's thread since the start, but for its rests */
 uint32_t gpu_failures(void);                        /* shaders that couldn't be made */
+extern volatile uint32_t gpu_textures_refused;      /* there was no room for them */
+extern volatile uint32_t gpu_texture_pages;         /* of 4 KB, in use */
 extern int gpu_direct;
 
 /* What each GPU does. The structures are the queue's to make, all zeroes; one that couldn't be filled draws nothing */

@@ -190,6 +190,7 @@ STUB void strap_task(u8 *task)
 static u32 faces_drawn;                     /* a changed face is drawn once, and then again for a while */
 STUB void face_draw(void) { volatile u8 *f = (volatile u8 *)0x806694E8; if (*f == 1 && f[0x13] && f[0x4B0]) { faces_drawn++; f[0x4B0] = 0; } }
 STUB void face_tex_load(u8 sex, u32 face, u8 mode) { (void)sex; (void)face; (void)mode; *(volatile u8 *)0x806694E8 = 1; }
+STUB void yure_step(void *owner, u8 player, s32 i, s32 kind) { (void)kind; u8 *r = (u8 *)owner + (player ? 0x674 : 0x590) + i * 0x90; r[3] = 1; *(volatile u32 *)(r + 0x3C) += 0x10; }
 STUB u32 option_cfg_eq_ck(u8 player, u8 i, u8 v) { (void)player; return get_option_cfg__FUc(i) == v ? 1 : 0; }
 
 static void picture(void) /* the left half red, the right half green, by indexed 16-bit positions */
@@ -340,6 +341,14 @@ void guest_main(void)
     face_draw();
     face_tex_load(0, 1, 0);                  /* other files: that one isn't drawn again */
     for (int i = 0; i < 200; i++) face_draw();
+    static u32 body[0x2C8];                  /* a hunter's sixth chain: a speed, and then one that isn't a number */
+    volatile u32 *chain = &body[(0x674 + 5 * 0x90) / 4];
+    chain[0x3C / 4] = 0x3F800000;
+    yure_step(body, 1, 5, 4);
+    u32 hair = chain[0x3C / 4] == 0x3F800010 && ((volatile u8 *)chain)[3] == 1;
+    chain[0x3C / 4] = 0x7FC00000;
+    yure_step(body, 1, 5, 4);
+    say_num("hair ", hair && !chain[0x3C / 4] && !((volatile u8 *)chain)[3]);
     say_num("faces ", (faces_drawn == 17) * 1000 + faces_drawn - 1);
     static u8 samples_[10][0x36] __attribute__((aligned(4)));
     u32 type = 0;

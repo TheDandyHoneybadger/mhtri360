@@ -4,6 +4,7 @@
 #include "rt_sys.h"
 #include "funcs.h"
 #include <dirent.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -235,17 +236,48 @@ const char *rt_extras(void)
 #endif
 }
 
-static int move_file(const char *from, const char *to)
+static int copy_file(const char *from, const char *to)
 {
-    if (!by_copy || is_dir(from)) return rename(from, to);
     static uint8_t part[16384];
     FILE *in = fopen(from, "rb"), *out = in ? fopen(to, "wb") : NULL;
     int ok = out != NULL;
     for (size_t n; ok && (n = fread(part, 1, sizeof part, in));) ok = fwrite(part, 1, n, out) == n;
     if (in) { ok = ok && !ferror(in); fclose(in); }
     if (out && fclose(out)) ok = 0;
-    if (!ok) { if (out) remove(to); return -1; }
-    return remove(from);
+    if (!ok && out) remove(to);
+    return ok;
+}
+/* A save is written in /tmp and then moved to its own folder. The console renames a file only within its folder: a move
+ * to another one is refused. So it is copied beside its new place, and takes it once it is whole. */
+static int move_file(const char *from, const char *to)
+{
+    char beside[620];
+    const char *a = strrchr(from, '/'), *b = strrchr(to, '/');
+    if (is_dir(from)) return rename(from, to);
+    if (!by_copy) {
+        if (a - from == b - to && !strncmp(from, to, (size_t)(a - from)) && !rename(from, to)) return 0;
+        snprintf(beside, sizeof beside, "%s.new", to);
+        if (copy_file(from, beside)) {
+            if (!rename(beside, to) || (exists(to) && !remove(to) && !rename(beside, to))) return remove(from), 0;
+            remove(beside);
+        }
+    }
+    if (exists(to)) remove(to);
+    if (!copy_file(from, to)) return -1;
+    remove(from);
+    return 0;
+}
+
+static void clear_tmp(void) /* as the Wii does when it starts; a save that couldn't be finished may be there */
+{
+    char p[400], names[16][64];
+    int n = 0;
+    snprintf(p, sizeof p, "%s/tmp", nand);
+    DIR *d = opendir(p);
+    for (struct dirent *e; d && n < 16 && (e = readdir(d));)
+        if (e->d_name[0] != '.' && strlen(e->d_name) < sizeof names[0]) strcpy(names[n++], e->d_name);
+    if (d) closedir(d);
+    while (n--) { snprintf(p, sizeof p, "%s/tmp/%s", nand, names[n]); if (!is_dir(p)) remove(p); }
 }
 
 static void make_nand(void)
@@ -257,6 +289,7 @@ static void make_nand(void)
     snprintf(p, sizeof p, "%s/title/%08x", nand, (unsigned)(t >> 32)); make_dir(p);
     snprintf(p, sizeof p, "%s/title/%08x/%08x", nand, (unsigned)(t >> 32), (unsigned)t); make_dir(p);
     snprintf(p, sizeof p, "%s/title/%08x/%08x/data", nand, (unsigned)(t >> 32), (unsigned)t); make_dir(p);
+    clear_tmp();
 }
 void rt_nand_init(void)
 {
@@ -270,7 +303,7 @@ void rt_nand_init(void)
     make_nand();
     snprintf(p, sizeof p, "%s/tmp/test", nand);
     FILE *f = fopen(p, "wb");
-    if (f) { fclose(f); remove(p); return; }
+    if (f) { fclose(f); remove(p); rt_log("[ios] saves go to the folder nand, beside the .xex\n"); return; }
     rt_log("[ios] can't write beside the .xex, as in Xenia: saves go to cache:\\nand\n");
     snprintf(nand, sizeof nand, "cache:/nand");
     by_copy = 1;
@@ -289,9 +322,13 @@ static int32_t fs_ioctl(uint32_t cmd, uint32_t in, uint32_t out)
     case 3: case 9: { /* new folder, new file: {uid, gid:16, path...} */
         if (!nand_path(in + 6, a, sizeof a)) return E_INVAL;
         if (exists(a)) return E_EXIST;
-        if (cmd == 3) return mkdir(a, 0777) ? E_NOENT : 0;
+        if (cmd == 3) {
+            if (!mkdir(a, 0777)) return 0;
+            rt_log("[ios] can't make the folder %s: error %d\n", a, errno);
+            return E_NOENT;
+        }
         FILE *f = fopen(a, "wb");
-        if (!f) return E_NOENT;
+        if (!f) { rt_log("[ios] can't make the file %s: error %d\n", a, errno); return E_NOENT; }
         fclose(f);
         return 0;
     }
@@ -307,8 +344,9 @@ static int32_t fs_ioctl(uint32_t cmd, uint32_t in, uint32_t out)
     case 8:
         if (!nand_path(in, a, sizeof a) || !nand_path(in + 64, b, sizeof b)) return E_INVAL;
         if (!exists(a)) return E_NOENT;
-        if (exists(b)) remove(b);
-        return move_file(a, b) ? E_ACCESS : 0;
+        if (move_file(a, b)) { rt_log("[ios] can't move %s to %s: error %d\n", a, b, errno); return E_ACCESS; }
+        rt_log("[ios] saved %s\n", b);
+        return 0;
     default: rt_log("[ios] /dev/fs: ioctl %u isn't implemented\n", cmd); return E_INVAL;
     }
 }
@@ -450,7 +488,7 @@ static int32_t do_transfer(int32_t fd, uint32_t addr, uint32_t size, int write)
     if (!(handles[fd].mode & (write ? 2 : 1))) return E_ACCESS;
     fseek(handles[fd].f, 0, SEEK_CUR); /* C wants it between a read and a write */
     size_t n = write ? fwrite(rt_ptr(addr), 1, size, handles[fd].f) : fread(rt_ptr(addr), 1, size, handles[fd].f);
-    if (write) fflush(handles[fd].f);
+    if (write && (fflush(handles[fd].f) || n < size)) rt_log("[ios] a write of %u bytes stopped after %u: error %d\n", size, (unsigned)n, errno);
     return (int32_t)n;
 }
 static int32_t do_seek(int32_t fd, int32_t off, uint32_t whence)

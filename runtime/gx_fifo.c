@@ -53,7 +53,7 @@ static uint32_t cp[256], bp[256], bp_mask = 0xFFFFFF;
 static uint32_t xf[0x1100];                  /* memory to 0x6FF, registers from 0x1000 */
 static int32_t tev_reg[4][4], tev_konst[4][4];
 static uint8_t tmem[1 << 19];                /* palettes only */
-static struct { uint32_t frames, draws, batches, vertices, copies, programs, refused_textures; } count, before;
+static struct { uint32_t frames, draws, batches, vertices, copies, programs, refused_textures, broken; } count, before;
 static uint64_t frame_start;
 static uint64_t rested;                      /* us without work */
 
@@ -435,9 +435,13 @@ static int title_button(uint32_t kind, const uint8_t *p, uint32_t n)
 {
     static const uint32_t part[4] = {524, 187, 555, 219};
     uint32_t image = map_reg(0, 8);
-    if (n != 4 || kind > 4 || (image & 0xFFFFFF) != (5 << 20 | 255 << 10 | 767) || !(xf[0x1026] & 1) || fmt.coord[0].mode != 1 ||
-        fmt.coord[0].format != 4 || fmt.coord[0].count != 2 || fmt.matrices || fmt.position.mode != 1 || fmt.normal.mode ||
-        (fmt.position.format != 3 && fmt.position.format != 4)) return 0;
+    static int told, found;
+    if (n != 4 || kind > 4 || (image & 0xFFFFFF) != (5 << 20 | 255 << 10 | 767) || !(xf[0x1026] & 1)) return 0;
+    if (fmt.coord[0].mode != 1 || fmt.coord[0].format != 4 || fmt.coord[0].count != 2 || fmt.matrices || fmt.position.mode != 1 || fmt.normal.mode ||
+        (fmt.position.format != 3 && fmt.position.format != 4)) {
+        if (told < 12) { told++; rt_log("[title] vertices of another kind: %X %X %X\n", cp[0x50], cp[0x60], fmt.attributes); }
+        return 0;
+    }
     uint32_t coord = fmt.position.count * (fmt.position.format == 4 ? 4 : 2);
     for (int i = 0; i < 2; i++) coord += SIZE(fmt.color[i], color_bytes(fmt.color[i].format));
     float lo[2] = {1e9f, 1e9f}, hi[2] = {-1e9f, -1e9f};
@@ -447,10 +451,15 @@ static int title_button(uint32_t kind, const uint8_t *p, uint32_t n)
             if (at < lo[k]) lo[k] = at;
             if (at > hi[k]) hi[k] = at;
         }
+    float texels = hi[0] > 4 || hi[1] > 4;   /* or parts of the whole */
     for (int k = 0; k < 2; k++) {
-        float side = k ? 256 : 768;
-        if (fabsf(lo[k] * side - (float)part[k]) > 1.5f || fabsf(hi[k] * side - (float)part[2 + k]) > 1.5f) return 0;
+        float side = texels ? 1 : k ? 256 : 768;
+        if (fabsf(lo[k] * side - (float)part[k]) > 2.5f || fabsf(hi[k] * side - (float)part[2 + k]) > 2.5f) {
+            if (told < 12) { told++; rt_log("[title] another part: %g,%g to %g,%g\n", (double)lo[0], (double)lo[1], (double)hi[0], (double)hi[1]); }
+            return 0;
+        }
     }
+    if (!found++) rt_log("[title] its button is drawn as the pad's\n");
     bp[0x75] = part[0] | part[1] << 12;
     bp[0x76] = part[2] | part[3] << 12;
     return ICON_B;                           /* the Classic Controller's A, by its place */
@@ -963,6 +972,12 @@ static void copy(uint32_t trigger)
     int clear = trigger >> 11 & 1;
     flush();
     dirty = D_ALL;
+    if (trigger >> 14 & 1 && clear && !(bp[0x41] >> 3 & 1)) {
+        /* Not the picture yet, whose copy clears the colours too: the keyboard on the screen makes one of its own before
+         * it is drawn, for the depth to be cleared. The Wii writes the whole picture over it later. */
+        clear_rectangle(0, 0, GPU_WIDTH, GPU_ROWS);
+        return;
+    }
     if (trigger >> 14 & 1) { /* the picture */
         float nx = (float)GPU_WIDTH / (float)w, ny = (float)GPU_HEIGHT / (float)h;
         uint32_t argb = (bp[0x4F] >> 8 & 255) << 24 | (bp[0x4F] & 255) << 16 | (bp[0x50] >> 8 & 255) << 8 | (bp[0x50] & 255);
@@ -1087,6 +1102,7 @@ static void write_xf(uint32_t addr, uint32_t v)
     else if (addr >= 0x1020 && addr <= 0x1026) what = D_CONST_VS;
     if (what) changed(what);
     xf[addr] = v;
+    if (addr < 0x100 && (v & 0x7F800000) == 0x7F800000 && count.broken++ < 5) rt_log("[gx] a matrix with a number that isn't one: row %u\n", addr / 4);
     if (addr == 0x1018) write_cp(0x30, v);       /* the default matrices, which the CP has too */
     if (addr == 0x1019) write_cp(0x40, v);
 }
@@ -1197,9 +1213,10 @@ void gx_report(void)
     static uint64_t then;
     uint64_t t = now_us();
     uint32_t n = count.frames - before.frames, per = n ? n : 1;
-    rt_log("[gx] %.1f pictures/s; each: %u draws in %u batches, %u vertices, %u copies; %u shaders, %u failed\n",
+    rt_log("[gx] %.1f pictures/s; each: %u draws in %u batches, %u vertices, %u copies; %u shaders, %u failed; %u MB of textures, %u refused; %u broken matrices\n",
            then ? n * 1e6 / (double)(t - then) : 0, (count.draws - before.draws) / per, (count.batches - before.batches) / per,
-           (count.vertices - before.vertices) / per, (count.copies - before.copies) / per, count.programs, gpu_failures());
+           (count.vertices - before.vertices) / per, (count.copies - before.copies) / per, count.programs, gpu_failures(),
+           gpu_texture_pages / 256, gpu_textures_refused, count.broken);
     static uint64_t rested_then;
     static uint32_t idle_then, wait_then, busy_then, showing_then;
     uint32_t idle = rt_idle_us, waits = rt_renderer_wait_us, busy, showing;

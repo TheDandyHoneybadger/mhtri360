@@ -10,6 +10,7 @@ void orig_get_option_cfg__FUc(Ctx *c);
 void orig_get_arena_cfg__FUcUc(Ctx *c);
 void orig_strap_task(Ctx *c);
 void orig_face_draw(Ctx *c);
+void orig_yure_step(Ctx *c);
 void orig_face_tex_load(Ctx *c);
 void orig_put_button_icon_tex__FsssUlUcUcUs(Ctx *c);
 void orig_draw_sprite__FRC10_SPR_DATA_PC10_mh_ivec2_(Ctx *c);
@@ -108,6 +109,24 @@ void hle_face_draw(Ctx *c)
     orig_face_draw(c);
 }
 void hle_face_tex_load(Ctx *c) { memset(again, 0, sizeof again); orig_face_tex_load(c); }
+
+/* ---- the hair's sway ----
+ * Hair hangs from springs whose points and speeds go from one picture to the next. One number that isn't finite would
+ * stay in them, and the hair gone with it: then the chain starts again from its joints, as when it is first shown. */
+void hle_yure_step(Ctx *c)
+{
+    enum { FIRST = 0x18, END = 0x54, SIZE = 0x90, SEATED = 3 };
+    static uint32_t times;
+    uint32_t chain = c->r[3] + ((c->r[4] & 255) ? 0x674 : 0x590) + c->r[5] * SIZE;
+    orig_yure_step(c);
+    for (uint32_t i = FIRST; i < END; i += 4)
+        if ((rt_r32(chain + i) & 0x7FFFFFFF) > 0x4B000000) { /* 8 million: far from any place, or no number */
+            for (uint32_t k = FIRST; k < END; k += 4) rt_w32(chain + k, 0);
+            rt_w8(chain + SEATED, 0);
+            if (times++ < 5) rt_log("[game] a chain of hair went astray; it starts again\n");
+            return;
+        }
+}
 
 /* ---- the buttons that the game shows ----
  * Option 7 is the controller: 0 the Wii Remote, 1 and 2 the Classic Controller's two kinds. The game shows the buttons

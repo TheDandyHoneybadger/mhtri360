@@ -403,9 +403,9 @@ static void indirect(void)
     expect("an indirect offset that wraps", 575, 305, 32, 32, 32, 32, 2);
 }
 
-static void title(float x, float y, float u) /* 64x64, with a part of 31x32 of its sheet */
+static void title(float x, float y, float u, float w, float h) /* 64x64, with a part of 31x32 of its sheet */
 {
-    float u0 = u / 768, u1 = (u + 31) / 768, v0 = 187.f / 256, v1 = 219.f / 256;
+    float u0 = u / w, u1 = (u + 31) / w, v0 = 187.f / h, v1 = 219.f / h;
     w8(0x80); w16(4);
     vertex(x, y, -1, 0xFFFFFFFF, u0, v0); vertex(x + 64, y, -1, 0xFFFFFFFF, u1, v0);
     vertex(x + 64, y + 64, -1, 0xFFFFFFFF, u1, v1); vertex(x, y + 64, -1, 0xFFFFFFFF, u0, v1);
@@ -426,8 +426,11 @@ static void buttons(void)
     memset(rt_ptr(0x80400000u), 0xFF, 768 * 256 * 2);
     texture_map(0, 0x400000, 768, 256, 5, 0);
     BP(0x30, 767); BP(0x31, 255);
-    title(400, 200, 524);                    /* the title's A, and the part beside it */
-    title(464, 200, 400);
+    title(400, 200, 524, 768, 256);                    /* the title's A, and the part beside it */
+    title(464, 200, 400, 768, 256);
+    XFF(4 * 60, 1.f / 768); XFF(4 * 61 + 1, 1.f / 256);
+    title(400, 100, 524, 1, 1);              /* and by texels, with a matrix that makes them parts */
+    title(464, 100, 400, 1, 1);
     go();
     uint8_t p[4];
     pixel(115, 232, p);
@@ -439,6 +442,32 @@ static void buttons(void)
     pixel(415, 232, p);
     check("the title's button is red", p[0] > 120 && p[0] > p[1] + 60 && p[0] > p[2] + 60);
     expect("the rest of its sheet", 496, 232, 255, 255, 255, 255, 1);
+    pixel(415, 132, p);
+    check("the title's button by texels is red", p[0] > 120 && p[0] > p[1] + 60 && p[0] > p[2] + 60);
+    expect("the rest of its sheet by texels", 496, 132, 255, 255, 255, 255, 1);
+    gpu_textures_refused++;                  /* all are sent again */
+    dirty = D_ALL;                           /* as after each picture */
+    gx_texture_frame();
+    quad(200, 200, 64, 64, -1, 0xFFFFFFFF);
+    go();
+    expect("a texture sent again", 232, 232, 255, 255, 255, 255, 1);
+}
+
+static void middle_copy(void) /* the keyboard's: it clears the depth, and no picture is shown for it */
+{
+    setup();
+    BP(0x40, 1 | 3 << 1 | 1 << 4);
+    quad(300, 300, 60, 60, -20, 0x804020FF);
+    go();
+    uint32_t frames = count.frames;
+    BP(0x41, 0); BP(0x40, 1 | 7 << 1 | 1 << 4);
+    BP(0x49, 0); BP(0x4A, 639 | 455 << 10); BP(0x51, 0xFFFFFF); BP(0x52, 1 << 14 | 1 << 11);
+    BP(0x41, 0x18); BP(0x40, 1 | 3 << 1 | 1 << 4);
+    quad(330, 300, 60, 60, -80, 0x20C040FF); /* farther than the first, whose depth is gone */
+    go();
+    check("no picture for the keyboard's copy", count.frames == frames);
+    expect("the colours stay", 310, 330, 0x80, 0x40, 0x20, 255, 1);
+    expect("the depth is cleared", 345, 330, 0x20, 0xC0, 0x40, 255, 1);
 }
 
 static void many_shaders(void) /* the features that random colours don't reach, for the compilers */
@@ -486,6 +515,7 @@ int main(int argc, char **argv)
     lights();
     indirect();
     buttons();
+    middle_copy();
     many_shaders();
     check("every shader was made", !gpu_failures());
     check("OpenGL has no errors", glGetError() == GL_NO_ERROR);

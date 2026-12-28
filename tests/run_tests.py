@@ -401,6 +401,7 @@ arena 201
 buttons 10
 pointer 20
 strap 14
+hair 1
 faces 1016
 no pad 1
 pad 0
@@ -470,7 +471,7 @@ def test_system(d: Path, rng: random.Random) -> None:
         want = OS_WANT.format(a=worker(1), b=worker(2), sum=make_disc(disc, rng))
         (disc / "image.bin").write_bytes((gen / "image.bin").read_bytes())
         exe = d / f"os_{host}"
-        link = [*cc, *WARN, f"-I{gen}", "-o", exe, *gen.glob("*.c"), *src]
+        link = [*cc, *WARN, f"-I{gen}", "-Wl,--wrap=rename", "-o", exe, *gen.glob("*.c"), *src, ROOT / "tests/fatx.c"]
         gl = host == "x86" and have_opengl(d)
         if gl:
             run(*link, *CORE[:-1], ROOT / "runtime/gpu_gl.c", "-lEGL", "-lGL", "-lpthread", "-lm")

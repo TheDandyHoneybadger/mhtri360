@@ -77,7 +77,7 @@ int gx_texture_decode(uint32_t f, uint32_t w, uint32_t h, const uint8_t *from, c
 }
 
 /* ---- the cache ---- */
-enum { SLOTS = 4096, COPIES = 16, MAX_SIDE = 1024 };
+enum { SLOTS = 4096, COPIES = 24, MAX_SIDE = 1024 };
 typedef struct Entry {
     struct Entry *next;
     GxTexture key;
@@ -88,7 +88,7 @@ static Entry *table[SLOTS];
 static struct { uint32_t addr, bytes, hash, used, rows; GpuTexture *texture; uint8_t kind; float rect[4]; } copies[COPIES];
 static uint32_t frame = 1, epoch = 1, held; /* epoch: until when the game's bytes are taken to be the same */
 static uint8_t scratch[MAX_SIDE * MAX_SIDE * 4];
-#define BUDGET (56u << 20) /* of textures on the GPU */
+static uint32_t budget = 56u << 20;          /* of textures on the GPU */
 
 /* Enough of the bytes to see a change: all of a small texture, and 1 word in some of a big one */
 static uint32_t hash_of(const uint8_t *p, uint32_t bytes)
@@ -127,7 +127,7 @@ static uint32_t total(const GxTexture *t)
 
 static void evict(void) /* what no recent frame used */
 {
-    for (uint32_t age = 120; held > BUDGET && age >= 4; age /= 2)
+    for (uint32_t age = 120; held > budget && age >= 4; age /= 2)
         for (uint32_t i = 0; i < SLOTS; i++)
             for (Entry **p = &table[i]; *p;) {
                 Entry *e = *p;
@@ -190,7 +190,7 @@ int gx_texture(const GxTexture *t, GxTextureUse *use)
                 from += gx_texture_bytes(t->format, w, ht);
             }
             held += e->bytes;
-            if (held > BUDGET) evict();
+            if (held > budget) evict();
         }
     }
     use->texture = e->texture;
@@ -288,5 +288,25 @@ void gx_texture_copied(uint32_t addr, uint32_t bytes, GpuTexture *t, uint8_t kin
         }
 }
 
-void gx_texture_frame(void) { frame++; epoch++; }
+/* A texture that the GPU had no room for would be missing for good, and what is drawn with it too. All are sent again, and
+ * fewer of the old ones are kept. */
+static void again(void)
+{
+    static uint32_t seen, last;
+    uint32_t n = __atomic_load_n(&gpu_textures_refused, __ATOMIC_ACQUIRE);
+    if (n == seen || (last && frame - last < 60)) return;
+    seen = n;
+    last = frame;
+    if (budget > 16u << 20) budget -= budget / 8;
+    for (uint32_t i = 0; i < SLOTS; i++)
+        for (Entry *e; (e = table[i]);) {
+            table[i] = e->next;
+            if (e->texture) gpu_texture_free(e->texture);
+            free(e);
+        }
+    held = 0;
+    rt_log("[gx] textures were refused; all are sent again, and %u MB are kept\n", (unsigned)(budget >> 20));
+}
+
+void gx_texture_frame(void) { frame++; epoch++; again(); }
 void gx_texture_changed(void) { epoch++; }

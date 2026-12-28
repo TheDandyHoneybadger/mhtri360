@@ -53,6 +53,7 @@ static void release_done(int wait)
             wait = 0;
         }
         memset(taken + pending[i].page, 0, pending[i].pages);
+        gpu_texture_pages -= pending[i].pages;
         pending_head++;
     }
 }
@@ -108,11 +109,12 @@ void dev_texture(GpuTexture *t, int format, uint32_t width, uint32_t height, uin
     t->pages = (t->t.size_bytes + 4095) / 4096;
     release_done(0);
     for (int tries = 0; !find_pages(t->pages, &t->page); tries++) {
-        if (tries == 3) { static int said; if (!said++) rt_log("[gpu] no room left for textures\n"); t->pages = 0; return; }
+        if (tries == 3) { static int said; if (!said++) rt_log("[gpu] no room left for textures\n"); t->pages = 0; __atomic_fetch_add(&gpu_textures_refused, 1, __ATOMIC_ACQ_REL); return; }
         mark();
         release_done(1);
     }
     memset(taken + t->page, 1, t->pages);
+    gpu_texture_pages += t->pages;
     xsdk_texture_attach(&t->t, pool + t->page * 1024);
     t->serial = ++serials;
     if (format == GPU_R8) xsdk_texture_swizzle(&t->t, red);
