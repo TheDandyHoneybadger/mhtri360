@@ -33,7 +33,7 @@ static uint32_t pending_head, pending_tail, unfenced;   /* those from unfenced o
 static int fresh = 1;                                   /* after a resolve every state is to be set again */
 
 /* Where the display's registers aren't there, as in Xenia, pictures are shown by the kernel's swap alone */
-enum { FRONTS = 3 };
+enum { FRONTS = 3, ASIDE_WIDTH = 80, ASIDE_ROWS = 16 };
 static volatile uint32_t *fronts[FRONTS];
 static uint32_t front_fence[FRONTS], front_at;
 static int open_fronts(void)
@@ -312,16 +312,16 @@ static uint32_t factor(uint32_t f, int source, int alpha, int opaque)
     }
 }
 
-void dev_draw(const GpuDraw *d)
+static void draw(const GpuDraw *d, int aside)           /* aside: where no picture is */
 {
     static GpuDraw old;                                 /* what the GPU was last told */
     static struct { uint32_t serial, key; } slots[8];
     static const uint32_t primitives[] = {XSDK_PRIMITIVE_TRIANGLE_LIST, XSDK_PRIMITIVE_LINE_LIST, XSDK_PRIMITIVE_POINT_LIST};
     int all = fresh;
-    if (!d->program->stride) return;
-    time_begin();
     if (all) {
-        xsdk_gpu_set_target_at(GPU_WIDTH, GPU_ROWS, 0, xsdk_gpu_target_tiles(GPU_WIDTH, GPU_ROWS));
+        uint32_t tiles = xsdk_gpu_target_tiles(GPU_WIDTH, GPU_ROWS);
+        if (aside) xsdk_gpu_set_target_at(ASIDE_WIDTH, ASIDE_ROWS, 2 * tiles, 2 * tiles + xsdk_gpu_target_tiles(ASIDE_WIDTH, ASIDE_ROWS));
+        else xsdk_gpu_set_target_at(GPU_WIDTH, GPU_ROWS, 0, tiles);
         memset(slots, 0, sizeof slots);
         fresh = 0;
     }
@@ -393,6 +393,50 @@ void dev_draw(const GpuDraw *d)
     xsdk_gpu_set_vertices(0, at, d->vertex_bytes);
     xsdk_gpu_draw_indexed(primitives[d->primitive], i, d->index_count, false);
     old = *d;
+}
+
+/* Xenia makes a pipeline of its own for each pair of shaders and state, on other threads, and until it is there it leaves
+ * out what is drawn with it, or gives it a depth and no colour: hair and clothes that can be seen through. It only waits
+ * for a target of up to 160 pixels across, whose drawing may never be done again (draw_util.h,
+ * IsAsyncPipelineWaitNeededForDraw). So there, and not on a console, the first triangle of what is new is drawn in such
+ * a one before the picture, one at a time: two threads at the same shaders can also spoil a pipeline for good. A Xenia
+ * from before that wait, November 2026, gets some time instead. */
+static int is_new(const GpuDraw *d)
+{
+    enum { ROOM = 4096 };
+    static uint64_t known[ROOM];
+    static uint32_t count;
+    uint32_t state = 1u | d->primitive << 1 | d->z_test << 3 | d->z_write << 4 | d->z_func << 5 | d->blend << 8 | d->blend_src << 9 |
+                     d->blend_dst << 12 | d->subtract << 15 | d->color_write << 16 | d->alpha_write << 17 | d->dst_alpha_one << 18 | d->cull << 19;
+    uint64_t key = (uint64_t)(uintptr_t)d->program << 32 | state;
+    uint32_t i = (uint32_t)((key ^ key >> 29) * 0x9E3779B97F4A7C15u >> 52);
+    for (; known[i]; i = (i + 1) % ROOM) if (known[i] == key) return 0;
+    if (count == ROOM - 1) return 0;
+    known[i] = key;
+    count++;
+    return 1;
+}
+static void make_pipeline(const GpuDraw *d)
+{
+    static const uint8_t corners[] = {3, 2, 1};
+    GpuDraw first = *d;
+    uint64_t from = rt_time_base();
+    if (first.index_count > corners[d->primitive]) first.index_count = corners[d->primitive];
+    first.scissor[0] = first.scissor[1] = 0;
+    first.scissor[2] = first.scissor[3] = 1;
+    fresh = 1;
+    draw(&first, 1);
+    fresh = 1;                                          /* back to the picture, with every state set again */
+    dev_wait(mark());
+    while (rt_time_base() - from < TB_HZ / 50) (void)xsdk_thread_sleep(1);
+}
+
+void dev_draw(const GpuDraw *d)
+{
+    if (!d->program->stride) return;
+    time_begin();
+    if (fronts[0] && is_new(d)) make_pipeline(d);
+    draw(d, 0);
 }
 
 void dev_copy(GpuTexture *to, int x, int y, int width, int height)

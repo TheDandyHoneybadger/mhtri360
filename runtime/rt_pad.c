@@ -6,7 +6,6 @@
  * pointer, and the button that is the Classic Controller's A picks.
  * runtime/game.c draws the 360's button of the same place where the game shows one of those. */
 #include "rt_sys.h"
-#include "gx.h"
 #include <stdlib.h>
 #ifdef MHTRI360_XENON
 #include <xsdk/kernel.h>
@@ -54,15 +53,6 @@ static void read_pad(void)
         else {
             for (unsigned i = 0; i < sizeof map / sizeof *map; i++) if (s.gamepad.buttons & map[i].from) b |= map[i].to;
             held = s.gamepad.buttons & 0x40;
-            int both = (s.gamepad.buttons & 0xC0) == 0xC0; /* the sticks: a picture for gx_record.c */
-            static int were;
-            if (both && !were) gx_record_ask();
-            if (both != were) {              /* felt in the hands, that it was heard */
-                const INPUT_VIBRATION v = {both || pad.motor ? 40000 : 0, both || pad.motor ? 30000 : 0};
-                XamInputSetState(0, 0, &v);
-            }
-            were = both;
-            if (both) held = 0;
             lt = s.gamepad.left_trigger;
             rt = s.gamepad.right_trigger;
             const int16_t v[4] = {s.gamepad.thumb_lx, s.gamepad.thumb_ly, s.gamepad.thumb_rx, s.gamepad.thumb_ry};
