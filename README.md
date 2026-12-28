@@ -80,6 +80,8 @@ python3 tests/run_tests.py
 - `--replace arquivo.txt` troca funções por versões do host (`hle_<nome>`); a original continua como `orig_<nome>`.
 - O escalonador, os mutexes, os alarmes e a fila do disco são os do próprio jogo, recompilados. O host troca só o que
   toca o hardware (`config/replace.txt`): contextos, interrupções, tempo e as chamadas ao IOS.
+- Só o SDK guarda endereços do hardware (`config/hardware.txt`). No resto do jogo, um acesso vai direto à memória, sem
+  checagem. Se um deles escrever no hardware sem ninguém ver, o log diz `[wrong] ... unseen`.
 - Cada thread do jogo tem uma thread do host, e só uma roda por vez (`runtime/rt_os.c`).
 - O disco é a pasta extraída, e a NAND é a pasta `nand` ao lado dela (`runtime/rt_ios.c`). O teste no PC usa outra,
   `nand_teste`. Um save é escrito em `nand/tmp` e copiado para a pasta final, porque o console não move arquivos entre pastas; o
@@ -91,6 +93,7 @@ python3 tests/run_tests.py
   PC, para testes e capturas. Não há renderização por software no console.
 - Som: a biblioteca AX do jogo manda ao DSP uma lista de comandos a cada 3 ms. `runtime/ax_mix.c` a executa em outro
   núcleo, e `rt_audio.c` leva o resultado às caixas de som; se elas param de pedir som, abre-as de novo. O jogo só recebe o aviso do DSP quando a lista termina.
+  O eco (`runtime/ax_reverb.c`) roda nesse mesmo núcleo, e não no tempo do jogo.
 - O controle entra no lugar da biblioteca do Wii Remote (`runtime/rt_pad.c`).
 - `runtime/game.c` ajuda funções do próprio jogo: o brilho sobre a cena, que lia pixels da tela um a um, é feito na GPU;
   o jogo é avisado de que a tela é 16:9 e usa a câmera e o layout que já tem para ela; e os botões mostrados são os do

@@ -40,7 +40,7 @@ int main(void)
     static uint32_t out[4096];
     static Job job;
     if (!start_jobs(0)) return 1;
-    for (int i = 0; i < 32; i++) scales[i] = 1.f / (float)(1u << i);
+    tables();
     for (uint32_t i = 0; i < 0x1800000; i++) rt_mem[i] = (uint8_t)rnd();
     for (int t = 0; t < 4000; t++) {
         uint32_t pf = rnd() % 5, nf = rnd() % 5, tf = rnd() % 5, p3 = rnd() & 1, t2 = rnd() & 1, n9 = !(rnd() % 4), ps = rnd() & 31, ts = rnd() & 31;

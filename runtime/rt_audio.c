@@ -20,7 +20,11 @@ static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
 static uint16_t list[MAX_LIST];
 static uint32_t list_words;
 static int busy, threaded;      /* busy: from audio_mix until the list is done */
-static struct { uint32_t mixes, voices, most, us, longest; } count;
+/* What there is to do, in order: a list, or an effect on what an earlier list left for it */
+enum { MAX_WORK = 16 };
+static struct { AxEffect *run; uint32_t a, b; } work[MAX_WORK];
+static uint32_t work_in, work_out;
+static struct { uint32_t mixes, voices, most, us, longest, effects, effects_us; } count;
 static uint32_t loudest, played, gaps;
 
 static uint64_t now_us(void)
@@ -54,12 +58,32 @@ static void *mixer(void *arg)
 #endif
     for (;;) {
         pthread_mutex_lock(&lock);
-        while (!busy) pthread_cond_wait(&wake, &lock);
+        while (work_in == work_out) pthread_cond_wait(&wake, &lock);
         pthread_mutex_unlock(&lock);
-        mix_now();
-        STORE(busy, 0);
+        uint32_t i = work_out % MAX_WORK;
+        if (work[i].run) {
+            uint64_t t = now_us();
+            work[i].run(work[i].a, work[i].b);
+            count.effects++;
+            count.effects_us += (uint32_t)(now_us() - t);
+        } else {
+            mix_now();
+            STORE(busy, 0);
+        }
+        STORE(work_out, work_out + 1);
     }
     return NULL;
+}
+static void give(AxEffect *run, uint32_t a, uint32_t b)
+{
+    while (work_in - LOAD(work_out) == MAX_WORK) { struct timespec t = {0, 100000}; nanosleep(&t, NULL); }
+    pthread_mutex_lock(&lock);
+    work[work_in % MAX_WORK].run = run;
+    work[work_in % MAX_WORK].a = a;
+    work[work_in % MAX_WORK].b = b;
+    work_in++;
+    pthread_cond_signal(&wake);
+    pthread_mutex_unlock(&lock);
 }
 static int start(void *(*run)(void *))
 {
@@ -83,10 +107,19 @@ void audio_mix(uint32_t from, uint32_t words)
     if (!rt_range(from, list_words * 2)) { rt_log("[sound] a list at %08X, outside memory\n", (unsigned)from); return; }
     for (uint32_t i = 0; i < list_words; i++) list[i] = rt_r16(0x80000000u + from + i * 2);
     if (threaded < 0) { mix_now(); return; }
-    pthread_mutex_lock(&lock);
-    busy = 1;
-    pthread_cond_signal(&wake);
-    pthread_mutex_unlock(&lock);
+    STORE(busy, 1);
+    give(NULL, 0, 0);
+}
+
+/* The game's effects work on what the last list but one left, for the next one: with the lists in between they are in order */
+void audio_effect(AxEffect *run, uint32_t a, uint32_t b)
+{
+    if (threaded > 0) give(run, a, b);
+    else run(a, b);
+}
+void audio_effects_done(void)
+{
+    while (threaded > 0 && LOAD(work_out) != work_in) { struct timespec t = {0, 100000}; nanosleep(&t, NULL); }
 }
 
 /* ---- the way out ---- */
@@ -209,6 +242,7 @@ void audio_report(void)
     rt_log("[sound] %u mixes of %u voices, at most %u; %u us each, at most %u; %u samples out, the loudest %u; %u gaps\n",
            (unsigned)count.mixes, (unsigned)(count.voices / count.mixes), (unsigned)count.most, (unsigned)(count.us / count.mixes),
            (unsigned)count.longest, (unsigned)played, (unsigned)loudest, (unsigned)gaps);
+    if (count.effects) rt_log("[sound] %u effects of %u us each\n", (unsigned)count.effects, (unsigned)(count.effects_us / count.effects));
 #ifdef MHTRI360_XENON
     static XsdkAudioStats old;
     XsdkAudioStats now;

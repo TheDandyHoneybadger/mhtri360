@@ -1,10 +1,14 @@
 /* Room for the guest's memory: 64 MB at 0 for MEM1, of which the game has 24, and MEM2's 64 MB at 0x10000000, so that
- * an address needs one mask. What rt_is_ram lets through is in one of them, whatever the game does. */
+ * an address needs one mask; and 64 KB at 0x20000000, with the locked cache. Where the hardware's registers would be there
+ * are 64 KB too: a write there that the recompiler didn't see coming does no harm, and rt_stray finds it. */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
 #define RT_MEM_PART 0x04000000u
 #define RT_MEM2_AT 0x10000000u
+#define RT_LOCKED_AT 0x20000000u
+#define RT_STRAY_AT 0x0C000000u    /* 0xCC000000, and 0xCD000000 after 16 MB */
+#define RT_SMALL_PART 0x10000u
 #ifdef MHTRI360_XENON
 #include <xsdk/kernel.h>
 /* Pages of 64 KB, which the console has from 0x40000000 to 0x7FFFFFFF: with those of 4 KB the CPU would look up a page's
@@ -12,12 +16,20 @@
 static inline uint8_t *rt_reserve(void)
 {
     for (uint32_t at = 0x50000000u; at >= 0x40000000u; at -= 0x02000000u) {
-        void *one = (void *)at, *two = (void *)(at + RT_MEM2_AT);
-        uint32_t size = RT_MEM_PART, size2 = RT_MEM_PART;
-        if (NtAllocateVirtualMemory(&one, &size, MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES, PAGE_READWRITE, 0) < 0) continue;
-        if (NtAllocateVirtualMemory(&two, &size2, MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES, PAGE_READWRITE, 0) >= 0) return one;
-        size = 0;
-        NtFreeVirtualMemory(&one, &size, MEM_RELEASE, 0);
+        static const struct { uint32_t at, size; } parts[] = {{0, RT_MEM_PART}, {RT_MEM2_AT, RT_MEM_PART}, {RT_LOCKED_AT, RT_SMALL_PART},
+                                                              {RT_STRAY_AT, RT_SMALL_PART}, {RT_STRAY_AT + 0x01000000u, RT_SMALL_PART}};
+        unsigned n = 0, all = sizeof parts / sizeof *parts;
+        for (; n < all; n++) {
+            void *p = (void *)(at + parts[n].at);
+            uint32_t size = parts[n].size;
+            if (NtAllocateVirtualMemory(&p, &size, MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES, PAGE_READWRITE, 0) < 0) break;
+        }
+        if (n == all) return (uint8_t *)at;
+        while (n--) {
+            void *p = (void *)(at + parts[n].at);
+            uint32_t size = 0;
+            NtFreeVirtualMemory(&p, &size, MEM_RELEASE, 0);
+        }
     }
     return NULL;
 }
@@ -25,7 +37,7 @@ static inline uint8_t *rt_reserve(void)
 #include <sys/mman.h>
 static inline uint8_t *rt_reserve(void)
 {
-    void *m = mmap(NULL, RT_MEM2_AT + RT_MEM_PART, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    void *m = mmap(NULL, RT_LOCKED_AT + RT_SMALL_PART, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     return m == MAP_FAILED ? NULL : m;
 }
 #endif

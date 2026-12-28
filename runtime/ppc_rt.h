@@ -4,6 +4,13 @@
 #include <stdint.h>
 #include <string.h>
 
+/* The host is a PowerPC too. The console's compiler has only the first of these names, Linux's has both. */
+#if defined __PPC__ || defined __powerpc__
+#define RT_PPC 1
+#elif defined MHTRI360_XENON
+#error "the console's compiler doesn't say that it is for a PowerPC"
+#endif
+
 typedef union { double d; uint64_t u; } Fpr;
 
 typedef struct Ctx {
@@ -42,6 +49,11 @@ int rt_init(void);
 const char *rt_name(uint32_t addr); /* "function+0x10", in a buffer reused every eighth call */
 void rt_backtrace(uint32_t sp);
 void rt_profile_report(void);
+void rt_stray(void);
+/* The game's matrix routines, on addresses (rt_math.c) */
+void rt_mtx_concat(uint32_t a, uint32_t b, uint32_t ab);
+void rt_mtx_concat_array(uint32_t a, uint32_t from, uint32_t to, uint32_t n);
+void rt_mtx_copy(uint32_t from, uint32_t to);
 int rt_load_image(const char *path);
 void rt_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
 void rt_call(Ctx *c, uint32_t addr);
@@ -55,7 +67,8 @@ void rt_mtspr(Ctx *c, int n, uint32_t v);
 
 /* ---- memory ----
  * MEM1 (24 MB, 0x80000000) and MEM2 (64 MB, 0x90000000), cached or not, as far from each other as on the Wii (rt_memory.h).
- * The rest (hardware registers at 0xCC/0xCD, locked cache at 0xE0) has a bit of 0x2C000000 set and goes to rt_io_*. */
+ * The locked cache (16 KB, 0xE0000000) is memory too. The hardware's registers, at 0xCC/0xCD, have a bit of 0x0C000000 set
+ * and go to rt_io_*. */
 #ifdef RT_GENERATED /* the game's code: set before it starts, so one look is enough for a function */
 extern uint8_t *const rt_mem;
 #else
@@ -65,13 +78,16 @@ uint64_t rt_io_read(uint32_t addr, int size);
 void rt_io_write(uint32_t addr, uint64_t v, int size);
 
 static inline int rt_is_ram(uint32_t a) { return !(a & 0x2C000000u); }
+static inline int rt_is_io(uint32_t a) { return (a & 0x0C000000u) != 0; }
 /* Whether size bytes from a are all in MEM1 or all in MEM2 */
 static inline int rt_range(uint32_t a, uint32_t size)
 {
     uint32_t top = a & 0x10000000u ? 0x04000000u : 0x01800000u, off = a & 0x0FFFFFFFu;
     return rt_is_ram(a) && off < top && size <= top - off;
 }
-static inline uint8_t *rt_ptr(uint32_t a) { return rt_mem + (a & 0x1FFFFFFFu); }
+static inline uint8_t *rt_ptr(uint32_t a) { return rt_mem + (a & 0x3FFFFFFFu); }
+/* The same d bytes from b: accesses through one register share all but the last addition, which the instruction does */
+static inline uint8_t *rt_at(uint32_t b, uint32_t d) { return rt_mem + (b & 0x3FFFFFFFu) + (int32_t)d; }
 
 static inline uint16_t rt_swap16(uint16_t v) { return __builtin_bswap16(v); }
 static inline uint32_t rt_swap32(uint32_t v) { return __builtin_bswap32(v); }
@@ -89,6 +105,14 @@ void rt_wrong_access(uint32_t addr, int write);
 #else
 #define RT_CHECK(a, write) do { if (__builtin_expect(!((a) >> 31), 0)) rt_wrong_access(a, write); } while (0)
 #endif
+/* An access that the recompiler takes to be to memory, as nothing in its function speaks of the hardware: so it is made at
+ * once on the console, and looked at here. */
+#if defined MHTRI360_XENON || defined RT_PLAIN
+#define RT_NEAR(a, write) ((void)0)
+#else
+void rt_not_near(uint32_t addr);
+#define RT_NEAR(a, write) do { if (__builtin_expect(rt_is_io(a), 0)) rt_not_near(a); RT_CHECK(a, write); } while (0)
+#endif
 /* The graphics FIFO, when the compiler sees that the address is its */
 void rt_fifo8(uint32_t v);
 void rt_fifo16(uint32_t v);
@@ -98,15 +122,14 @@ void rt_fifo_float(double v);
 static inline void rt_fifo64(uint64_t v) { rt_fifo32((uint32_t)(v >> 32)); rt_fifo32((uint32_t)v); }
 #define RT_ACCESS(n) \
     static inline uint##n##_t rt_r##n(uint32_t a) { \
-        if (__builtin_expect(!rt_is_ram(a), 0)) return (uint##n##_t)rt_io_read(a, n / 8); \
+        if (__builtin_expect(rt_is_io(a), 0)) return (uint##n##_t)rt_io_read(a, n / 8); \
         RT_CHECK(a, 0); uint##n##_t v; memcpy(&v, rt_ptr(a), sizeof v); return RT_BE(n, v); } \
     static inline void rt_w##n(uint32_t a, uint##n##_t v) { \
         if (RT_IS_FIFO(a)) { rt_fifo##n(v); return; } \
-        if (__builtin_expect(!rt_is_ram(a), 0)) { rt_io_write(a, v, n / 8); return; } \
+        if (__builtin_expect(rt_is_io(a), 0)) { rt_io_write(a, v, n / 8); return; } \
         RT_CHECK(a, 1); v = RT_BE(n, v); memcpy(rt_ptr(a), &v, sizeof v); } \
-    /* on the stack, which is always in memory */ \
-    static inline uint##n##_t rt_rs##n(uint32_t a) { uint##n##_t v; memcpy(&v, rt_ptr(a), sizeof v); return RT_BE(n, v); } \
-    static inline void rt_ws##n(uint32_t a, uint##n##_t v) { v = RT_BE(n, v); memcpy(rt_ptr(a), &v, sizeof v); }
+    static inline uint##n##_t rt_rn##n(uint32_t b, uint32_t d) { RT_NEAR(b + d, 0); uint##n##_t v; memcpy(&v, rt_at(b, d), sizeof v); return RT_BE(n, v); } \
+    static inline void rt_wn##n(uint32_t b, uint32_t d, uint##n##_t v) { RT_NEAR(b + d, 1); v = RT_BE(n, v); memcpy(rt_at(b, d), &v, sizeof v); }
 static inline uint8_t rt_swap8(uint8_t v) { return v; }
 RT_ACCESS(8) RT_ACCESS(16) RT_ACCESS(32) RT_ACCESS(64)
 
@@ -123,7 +146,7 @@ static inline uint32_t rt_branch_target(uint32_t w, uint32_t pc)
 static inline void rt_dcbz(uint32_t a)
 {
     a &= ~31u;
-    if (rt_is_ram(a)) memset(rt_ptr(a), 0, 32);
+    if (!rt_is_io(a)) memset(rt_ptr(a), 0, 32);
     else for (int i = 0; i < 32; i += 8) rt_io_write(a + i, 0, 8);
 }
 
@@ -211,7 +234,7 @@ static inline void rt_stswi(Ctx *c, int t, uint32_t ea, int n)
  * A single-precision result goes to both halves of the register, as with HID2[PSE] set. */
 static inline void rt_fill(Ctx *c, int d, double v) { c->f[d].d = c->ps1[d].d = v; }
 
-#ifdef __powerpc__ /* the host's own instructions: one rounding, and the guest's NaNs */
+#ifdef RT_PPC /* the host's own instructions: one rounding, and the guest's NaNs */
 #define RT_FMA(name, insn) \
     static inline double name(double a, double k, double b) { double v; __asm__(insn " %0,%1,%2,%3" : "=d"(v) : "d"(a), "d"(k), "d"(b)); return v; }
 RT_FMA(rt_madd, "fmadd") RT_FMA(rt_msub, "fmsub") RT_FMA(rt_nmadd, "fnmadd") RT_FMA(rt_nmsub, "fnmsub")
@@ -255,8 +278,9 @@ static inline void rt_fctiw(Ctx *c, int d, int b, int trunc_)
 {
     double v = c->f[b].d;
     uint32_t i;
-#ifdef __powerpc__
+#ifdef RT_PPC
     if (trunc_) { double w; __asm__("fctiwz %0,%1" : "=d"(w) : "d"(v)); c->f[d].d = w; return; }
+    if (!(c->fpscr & 3)) { double w; __asm__("fctiw %0,%1" : "=d"(w) : "d"(v)); c->f[d].d = w; return; }
 #endif
     if (!(v > -2147483649.0)) i = 0x80000000u; /* NaN too */
     else {
@@ -273,39 +297,46 @@ static inline void rt_mtfsf(Ctx *c, int fields, uint32_t v)
     for (int i = 0; i < 8; i++)
         if (fields & (0x80 >> i)) c->fpscr = (c->fpscr & ~(0xF0000000u >> 4 * i)) | (v & (0xF0000000u >> 4 * i));
 }
+typedef float RtFloat __attribute__((may_alias)); /* read so: with memcpy it sometimes still goes through an integer */
 static inline float rt_f32(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 static inline uint32_t rt_u32(double d) { float f = (float)d; uint32_t u; memcpy(&u, &f, 4); return u; }
 static inline double rt_f64(uint64_t u) { double d; memcpy(&d, &u, 8); return d; }
 static inline uint64_t rt_u64(double d) { uint64_t u; memcpy(&u, &d, 8); return u; }
 /* Loads and stores of floats. Through an integer register they would go over the host's stack: written, and read back at
  * once, which stops the console's CPU for some 40 cycles each time. */
-#ifdef __powerpc__
-static inline double rt_rfs32(uint32_t a) { float f; memcpy(&f, rt_ptr(a), 4); return f; }
-static inline double rt_rfs64(uint32_t a) { double d; memcpy(&d, rt_ptr(a), 8); return d; }
-static inline void rt_wfs32(uint32_t a, double v) { __asm__("stfs%X0 %1,%0" : "=m"(*(uint8_t (*)[4])rt_ptr(a)) : "d"(v)); }
-static inline void rt_wfs64(uint32_t a, double v) { memcpy(rt_ptr(a), &v, 8); }
+#ifdef RT_PPC
+typedef double RtDouble __attribute__((may_alias, aligned(4)));
+static inline double rt_load32(const uint8_t *p) { return *(const RtFloat *)p; }
+static inline double rt_load64(const uint8_t *p) { return *(const RtDouble *)p; }
+static inline void rt_store32(uint8_t *p, double v) { __asm__("stfs%X0 %1,%0" : "=m"(*(uint8_t (*)[4])p) : "d"(v)); }
+static inline void rt_store64(uint8_t *p, double v) { memcpy(p, &v, 8); }
+static inline void rt_storei(uint8_t *p, double v) { __asm__("stfiwx %1,%y0" : "=Z"(*(uint8_t (*)[4])p) : "d"(v)); }
+#else
+static inline double rt_load32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return rt_f32(RT_BE(32, v)); }
+static inline double rt_load64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return rt_f64(RT_BE(64, v)); }
+static inline void rt_store32(uint8_t *p, double d) { uint32_t v = RT_BE(32, rt_u32(d)); memcpy(p, &v, 4); }
+static inline void rt_store64(uint8_t *p, double d) { uint64_t v = RT_BE(64, rt_u64(d)); memcpy(p, &v, 8); }
+static inline void rt_storei(uint8_t *p, double d) { uint32_t v = RT_BE(32, (uint32_t)rt_u64(d)); memcpy(p, &v, 4); }
+#endif
 static inline void rt_wfi(uint32_t a, double v)
 {
-    if (__builtin_expect(!rt_is_ram(a), 0)) { rt_io_write(a, (uint32_t)rt_u64(v), 4); return; }
-    __asm__("stfiwx %1,%y0" : "=Z"(*(uint8_t (*)[4])rt_ptr(a)) : "d"(v));
+    if (__builtin_expect(rt_is_io(a), 0)) { rt_io_write(a, (uint32_t)rt_u64(v), 4); return; }
+    RT_CHECK(a, 1);
+    rt_storei(rt_ptr(a), v);
 }
-#else
-static inline double rt_rfs32(uint32_t a) { return rt_f32(rt_rs32(a)); }
-static inline double rt_rfs64(uint32_t a) { return rt_f64(rt_rs64(a)); }
-static inline void rt_wfs32(uint32_t a, double v) { rt_ws32(a, rt_u32(v)); }
-static inline void rt_wfs64(uint32_t a, double v) { rt_ws64(a, rt_u64(v)); }
-static inline void rt_wfi(uint32_t a, double v) { rt_w32(a, (uint32_t)rt_u64(v)); }
-#endif
+static inline void rt_wfin(uint32_t b, uint32_t d, double v) { RT_NEAR(b + d, 1); rt_storei(rt_at(b, d), v); }
 double rt_io_float(uint32_t a, int size);
 void rt_io_write_float(uint32_t a, double v, int size);
 #define RT_FLOAT(n) \
     static inline double rt_rf##n(uint32_t a) { \
-        if (__builtin_expect(!rt_is_ram(a), 0)) return rt_io_float(a, n / 8); \
-        RT_CHECK(a, 0); return rt_rfs##n(a); } \
+        if (__builtin_expect(rt_is_io(a), 0)) return rt_io_float(a, n / 8); \
+        RT_CHECK(a, 0); return rt_load##n(rt_ptr(a)); } \
     static inline void rt_wf##n(uint32_t a, double v) { \
         if (n == 32 && RT_IS_FIFO(a)) { rt_fifo_float(v); return; } \
-        if (__builtin_expect(!rt_is_ram(a), 0)) { rt_io_write_float(a, v, n / 8); return; } \
-        RT_CHECK(a, 1); rt_wfs##n(a, v); }
+        if (__builtin_expect(rt_is_io(a), 0)) { rt_io_write_float(a, v, n / 8); return; } \
+        RT_CHECK(a, 1); rt_store##n(rt_ptr(a), v); } \
+    static inline double rt_rfn##n(uint32_t b, uint32_t d) { RT_NEAR(b + d, 0); return rt_load##n(rt_at(b, d)); } \
+    static inline void rt_wfn##n(uint32_t b, uint32_t d, double v) { RT_NEAR(b + d, 1); rt_store##n(rt_at(b, d), v); }
 RT_FLOAT(32) RT_FLOAT(64)
 
 /* ---- paired singles ---- */
@@ -336,25 +367,29 @@ double rt_dequantize(uint32_t ea, int type, int scale);
 void rt_quantize(uint32_t ea, double v, int type, int scale);
 static inline int rt_qsize(int type) { return !(type & 4) ? 4 : type & 1 ? 2 : 1; }
 
-static inline void rt_psq_l(Ctx *c, int d, uint32_t ea, int one, uint32_t gqr)
+/* The address in two parts, and whether it is surely in memory */
+static inline void rt_psq_l(Ctx *c, int t, uint32_t b, uint32_t d, int near_, int one, uint32_t gqr)
 {
-    int type = gqr >> 16 & 7, scale = gqr >> 24 & 63;
+    int type = gqr >> 16 & 7;
     if (__builtin_expect(!type, 1)) {
-        c->f[d].d = rt_rf32(ea);
-        c->ps1[d].d = one ? 1.0 : rt_rf32(ea + 4);
+        c->f[t].d = near_ ? rt_rfn32(b, d) : rt_rf32(b + d);
+        c->ps1[t].d = one ? 1.0 : near_ ? rt_rfn32(b, d + 4) : rt_rf32(b + d + 4);
     } else {
-        c->f[d].d = rt_dequantize(ea, type, scale);
-        c->ps1[d].d = one ? 1.0 : rt_dequantize(ea + rt_qsize(type), type, scale);
+        int scale = gqr >> 24 & 63;
+        c->f[t].d = rt_dequantize(b + d, type, scale);
+        c->ps1[t].d = one ? 1.0 : rt_dequantize(b + d + rt_qsize(type), type, scale);
     }
 }
-static inline void rt_psq_st(Ctx *c, int d, uint32_t ea, int one, uint32_t gqr)
+static inline void rt_psq_st(Ctx *c, int t, uint32_t b, uint32_t d, int near_, int one, uint32_t gqr)
 {
-    int type = gqr & 7, scale = gqr >> 8 & 63;
+    int type = gqr & 7;
     if (__builtin_expect(!type, 1)) {
-        rt_wf32(ea, c->f[d].d);
-        if (!one) rt_wf32(ea + 4, c->ps1[d].d);
+        if (near_) rt_wfn32(b, d, c->f[t].d); else rt_wf32(b + d, c->f[t].d);
+        if (one) return;
+        if (near_) rt_wfn32(b, d + 4, c->ps1[t].d); else rt_wf32(b + d + 4, c->ps1[t].d);
     } else {
-        rt_quantize(ea, c->f[d].d, type, scale);
-        if (!one) rt_quantize(ea + rt_qsize(type), c->ps1[d].d, type, scale);
+        int scale = gqr >> 8 & 63;
+        rt_quantize(b + d, c->f[t].d, type, scale);
+        if (!one) rt_quantize(b + d + rt_qsize(type), c->ps1[t].d, type, scale);
     }
 }

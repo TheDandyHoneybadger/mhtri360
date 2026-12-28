@@ -1,0 +1,8 @@
+# Where the Wii SDK's functions are that keep and pass around the addresses of hardware registers. Any access there may be
+# to one, and is looked at. Elsewhere only the functions that have such an address in them are.
+80468358 804719A0   # TRK, AI, AX
+804770E0 804C25E0   # OS's PPCArch to MEM: DB, DSP, DVD, EXI, GX, IPC, KPAD
+804C70E0 804DD350   # NAND, OS, PAD, SC
+804DD9C0 804DF0A0   # SI
+804E45B0 80500130   # TPL, USB, VI, WPAD, WUD
+80522334 80522E00   # the debugger's EXI

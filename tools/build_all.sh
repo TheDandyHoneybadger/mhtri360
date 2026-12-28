@@ -58,11 +58,12 @@ checkout "$WORK/decomp" https://github.com/InusualZ/mhtri-decomp "$DECOMP_REV"
 
 step "4/7 Recompilando o jogo para C"
 GEN="$WORK/gen"
-STAMP=$(cat "$SRC"/recomp/*.py "$SRC/config/replace.txt" | sha256sum | cut -c1-16)-$DECOMP_REV
+STAMP=$(cat "$SRC"/recomp/*.py "$SRC"/config/*.txt | sha256sum | cut -c1-16)-$DECOMP_REV
 if [ "$(cat "$GEN/.stamp" 2>/dev/null || true)" != "$STAMP" ]; then
 	rm -rf "$GEN"
 	python3 "$SRC/recomp/recomp.py" --dol "$OUT/sys/main.dol" --sha1 "$DOL_SHA1" --out "$GEN" \
-		--symbols "$WORK/decomp/config/$DISC_ID/symbols.txt" --replace "$SRC/config/replace.txt" --modules "$OUT/files"
+		--symbols "$WORK/decomp/config/$DISC_ID/symbols.txt" --replace "$SRC/config/replace.txt" \
+		--hardware "$SRC/config/hardware.txt" --modules "$OUT/files"
 	echo "$STAMP" >"$GEN/.stamp"
 fi
 cp "$GEN/image.bin" "$OUT/"

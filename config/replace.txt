@@ -135,6 +135,17 @@ WPADStartFastSimpleSync
 WPADStopSimpleSync
 WPADStartClearDevice
 
+# the sound's reverbs, on the mixer's thread (runtime/ax_reverb.c)
+AXFXReverbHiExpCallback
+AXFXReverbHiExpFreeLines
+AXFXReverbStdExpCallback
+AXFXReverbStdExpFreeLines
+
+# matrices, with vector instructions (runtime/rt_math.c)
+=PSMTXConcat rt_mtx_concat 3
+=PSMTXConcatArray rt_mtx_concat_array 4
+=PSMTXCopy rt_mtx_copy 2
+
 # the game's functions that the host calls
 @OSDisableScheduler
 @OSEnableScheduler

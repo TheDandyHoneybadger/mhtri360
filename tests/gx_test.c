@@ -506,7 +506,7 @@ int main(int argc, char **argv)
 {
     keep = argc > 1 && strcmp(argv[1], "-") ? argv[1] : NULL; /* a second argument: with threads for the vertices */
     rt_mem = rt_reserve();
-    for (int i = 0; i < 32; i++) scales[i] = 1.f / (float)(1u << i);
+    tables();
     gpu_direct = 1;                          /* the pixels are read back between draws */
     if (!rt_mem || !start_jobs(argc > 2 ? 2 : 0) || !gpu_init()) { printf("no OpenGL here: skipped\n"); return 77; }
     scale_y = (float)GPU_HEIGHT / 456;

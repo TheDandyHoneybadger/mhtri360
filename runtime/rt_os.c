@@ -13,6 +13,9 @@
 #include <semaphore.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef MHTRI360_XENON
+#include <xsdk/thread.h>
+#endif
 
 void guest_OSDisableScheduler(Ctx *c);
 void guest_OSEnableScheduler(Ctx *c);
@@ -223,6 +226,10 @@ static uint32_t looks, rests;
 static void *look(void *arg)
 {
     (void)arg;
+#ifdef MHTRI360_XENON
+    (void)xsdk_thread_move(3); /* where the game's code isn't: beside it this would only run when it rests */
+    (void)xsdk_thread_set_priority(XSDK_CURRENT_THREAD, 2, NULL);
+#endif
     for (;;) {
         struct timespec t = {0, 1000000};
         nanosleep(&t, NULL);
@@ -239,12 +246,13 @@ static void *look(void *arg)
 void rt_profile_report(void)
 {
     uint32_t n = looks;
+    rt_stray();
     if (n < 100) return;
     rt_log("[slow] of %u looks, %u%% while nothing ran\n", (unsigned)n, (unsigned)(rests * 100 / n));
-    for (int k = 0; k < 14; k++) {
+    for (int k = 0; k < 40; k++) {
         uint32_t best = 0;
         for (uint32_t i = 1; i < 4096; i++) if (places[i].times > places[best].times) best = i;
-        if (places[best].times * 200 < n) break;
+        if (places[best].times * 400 < n) break;
         uint32_t at = places[best].at, w = at - 4 >= 0x80000000u && rt_is_ram(at) ? rt_mem_word(at - 4) : 0;
         rt_log("[slow] %4.1f%% %s%s%s\n", (double)places[best].times * 100 / n, rt_name(at),
                w >> 26 == 18 ? ", last called " : "", w >> 26 == 18 ? rt_name(rt_branch_target(w, at - 4)) : "");

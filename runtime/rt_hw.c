@@ -8,7 +8,6 @@
 #define UNIX_TO_2000 946684800ull
 #define RETRACE_TICKS (TB_HZ * 1001 / 60000)
 
-static uint8_t locked_cache[0x4000];  /* 0xE0000000 */
 static uint8_t regs[2][0x10000];      /* 0xCC000000 and 0xCD000000 (or its mirror at 0xCD800000) */
 static uint8_t seen[2][0x10000 / 32];
 static uint32_t sprs[1024];
@@ -144,7 +143,7 @@ int rt_ai_due(void)
 uint8_t *rt_cache_ptr(uint32_t addr, uint32_t size)
 {
     uint32_t off = addr - 0xE0000000u;
-    return size <= sizeof locked_cache && off <= sizeof locked_cache - size ? locked_cache + off : NULL;
+    return size <= 0x4000 && off <= 0x4000 - size ? rt_ptr(addr) : NULL;
 }
 
 static int bank_of(uint32_t addr, int write)
@@ -165,12 +164,6 @@ static int bank_of(uint32_t addr, int write)
 
 uint64_t rt_io_read(uint32_t addr, int size)
 {
-    uint8_t *p = rt_cache_ptr(addr, (uint32_t)size);
-    uint64_t v = 0;
-    if (p) {
-        while (size--) v = v << 8 | *p++;
-        return v;
-    }
     if (addr >> 24 == 0xC8) return 0; /* the frame buffer's pixels, which stay on the GPU: black */
     int bank = bank_of(addr, 0);
     if (bank < 0) return 0;
@@ -201,11 +194,6 @@ uint64_t rt_io_read(uint32_t addr, int size)
 void rt_io_write(uint32_t addr, uint64_t v, int size)
 {
     if (addr - 0xCC008000u < 0x20) { gx_write(v, size); return; } /* the graphics FIFO */
-    uint8_t *p = rt_cache_ptr(addr, (uint32_t)size);
-    if (p) {
-        while (size--) { p[size] = (uint8_t)v; v >>= 8; }
-        return;
-    }
     if (addr >> 24 == 0xC8) return;
     int bank = bank_of(addr, 1);
     if (bank < 0) return;

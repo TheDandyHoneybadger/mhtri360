@@ -39,7 +39,7 @@ CORE = [ROOT / "runtime" / f"{n}.c" for n in ("rt_core", "rt_hw", "gx_fifo", "gx
 ALONE = ROOT / "tests/alone.c"
 WARN = ["-O2", "-Wall", "-Werror", "-Wno-unused-label", "-Wno-psabi", f"-I{ROOT / 'runtime'}"]
 HOSTS = {"x86": (["gcc", "-ffp-contract=off"], []),
-         "ppc": ([PPC + "gcc", "-static", "-ffp-contract=off", "-mcpu=750"], QEMU)}
+         "ppc": ([PPC + "gcc", "-static", "-ffp-contract=off", "-mcpu=750", "-DRT_PLAIN"], QEMU)}
 
 
 def run(*cmd, **kw) -> str:
@@ -676,6 +676,11 @@ def test_sound(d: Path) -> None:
         if got != "3207 voices, 554A7449":
             raise SystemExit(f"sound on {host}: {got}")
         print(f"sound ({host}): {got}, as the mixer it was ported from")
+        for flags in ([], ["-maltivec", "-mabi=altivec"]) if host == "ppc" else ([],):
+            exe = d / f"reverb_{host}{len(flags)}"
+            run(*cc, "-std=gnu17", "-ffp-contract=off", *WARN, "-O3", *flags, "-Wno-psabi", "-o", exe, ROOT / "tests/reverb_test.c",
+                ROOT / "runtime/ax_reverb.c", ROOT / "runtime/rt_math.c", "-lm")
+            print(f"reverbs and matrices ({host}{', vectors' if flags else ''}):", run(*emu, exe).strip())
 
 
 def make_movie_frame(rng: random.Random, w: int, h: int, restart: int) -> tuple[bytes, list[bytes]]:

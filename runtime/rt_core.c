@@ -173,6 +173,23 @@ static int tell(const char *what, uint32_t addr)
 }
 void rt_wrong_access(uint32_t addr, int write) { tell(write ? "a write at" : "a read at", addr); }
 
+void rt_not_near(uint32_t addr) { tell("the hardware, where the recompiler didn't expect it:", addr); }
+/* Writes that went past the hardware's registers; the console's accesses don't look (ppc_rt.h) */
+void rt_stray(void)
+{
+#ifdef MHTRI360_XENON
+    static unsigned told;
+    for (uint32_t bank = 0; bank < 2; bank++) {
+        uint32_t *p = (uint32_t *)(rt_mem + RT_STRAY_AT + bank * 0x01000000u);
+        for (uint32_t i = 0; i < RT_SMALL_PART / 4; i++) {
+            if (!p[i]) continue;
+            if (told++ < 20) rt_log("[wrong] %08X was written to %08X unseen: a draw or a command is lost\n", (unsigned)p[i], (unsigned)(0xCC000000u + bank * 0x01000000u + i * 4));
+            p[i] = 0;
+        }
+    }
+#endif
+}
+
 void rt_wrong_call(Ctx *c, uint32_t addr)
 {
     static unsigned times;

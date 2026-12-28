@@ -30,6 +30,7 @@ RESULTS = 1 << 3 | 1 << 4 | 1 << F + 1 | 1 << P + 1
 _args = lambda first, last, at=0: ((1 << last + 1) - (1 << first)) << at
 BY_ADDRESS = _args(3, 12) | _args(1, 8, F) | _args(1, 8, P) | 1 << CR + 1   # what a call by address may want
 TO_HOST = _args(3, 10) | _args(1, 8, F)
+SMALL = 14
 GPRS = [1, *range(3, 13), 0]
 FPRS = [*range(F + 1, F + 14), *range(P + 1, P + 14)]
 HOST = re.compile(r"\b(rt_fault|rt_unimplemented|rt_syscall|rt_call|RT_LOOP|rt_mfspr|rt_mtspr|rt_small_data)\(c\b")
@@ -94,7 +95,8 @@ class Unit:
         self.private = self.sealed = self.keep = self.live = self.weak = self.after = self.may = 0
         self.kept_lr: set[int] = set()
         self.dropped: dict[int, int] = {}
-        self.uses_lr = self.loops = False
+        self.uses_lr = self.loops = self.small = False
+        self.hardware = 0           # the general registers that may hold a hardware register's address
         self.stamp = 0
 
     def build(self, flow: "Flow") -> None:
@@ -146,10 +148,12 @@ class Flow:
         for u in self.units.values():
             u.build(self)
         for u in self.units.values():
+            u.hardware = self.hardware_in(u)
             for k in u.calls:
                 k.callers.add(u)
         self.so = any(n.special and (n.w >> 26 == 31) and bits(n.w, 21, 30) not in (339, 533, 661)
                       for u in self.units.values() if p.names[u.start] not in p.replaced for n in u.insns.values())
+        self.wanted: set[Unit] = set()  # the small functions that were written out since this was emptied
         self.base = {r: v for r in (2, 13) if (v := self.small_data(r)) is not None}
         self.find_private()
         self.worst = self.exposed()
@@ -157,6 +161,10 @@ class Flow:
         self.find_live()
         for u in self.units.values():
             self.convention(u)
+        for u in self.units.values():
+            # small enough to be written out where it is called: what is left of it is less than the call
+            u.small = (len(u.insns) <= SMALL and not u.loops and p.names[u.start] not in p.native and not u.uses_lr and u.order[0] == u.entry
+                       and all(n.kind in ("n", "ret", "goto") and not n.special and n.pc not in p.linked for n in u.insns.values()))
         saving = [u for u in self.units.values() if u.private & NONVOLATILE or u.sealed or u.keep & NONVOLATILE]
         self.kept = sum(1 for u in saving if not u.sealed and not u.keep & NONVOLATILE), len(saving)
         for u in self.units.values():
@@ -166,6 +174,31 @@ class Flow:
                 u.local |= k.params | (1 << k.result if k.result is not None else 0)
 
     # ---- the code ----
+    def hardware_in(self, u: Unit) -> int:
+        """The registers that are ever given the upper half of a hardware register's address in this function, and what is
+        worked out from them. The SDK's own functions pass such addresses around: there it may be any."""
+        p, found = self.p, 0
+        if p.minus == "" and any(a <= u.entry < b for a, b in p.hardware):
+            return 0xFFFFFFFF
+        while True:
+            old = found
+            for n in u.insns.values():
+                op = n.w >> 26
+                if n.kind != "n":
+                    continue
+                if op == 15 and n.pc not in p.linked and 0xC800 <= n.w & 0xFFFF < 0xCE00 or n.use & found and op in (14, 15, 24, 25, 31) and not (
+                        op == 31 and bits(n.w, 21, 30) in emit.MEM_X):
+                    found |= n.put & 0xFFFFFFFF
+                elif op in (36, 37) and bits(n.w, 11, 15) == 1 and found >> bits(n.w, 6, 10) & 1 and n.pc not in u.dropped:
+                    return 0xFFFFFFFF       # put away on the stack
+            if found == old:
+                return found
+
+    @staticmethod
+    def is_near(u: Unit, w: int) -> bool:
+        a, b = bits(w, 11, 15), bits(w, 16, 20)
+        return not (u.hardware >> a & 1 or w >> 26 in (4, 31) and u.hardware >> b & 1)
+
     def helper_at(self, e: int):
         """(save?, first bit, first register, {register: place from r11}) of the compiler's helpers for many registers."""
         p = self.p
@@ -607,9 +640,9 @@ class Flow:
         u.out = out & ~(1 << u.result) if u.result is not None else out
 
     # ---- C ----
-    def head(self, u: Unit) -> str:
+    def head(self, u: Unit, name: str = "x") -> str:
         kind = "void" if u.result is None else "uint32_t" if u.result == 3 else "double"
-        return f"{kind} x{self.p.symbol(u.entry)}(" + ", ".join(["Ctx *c"] + [" ".join(param(r)) for r in u.param_list]) + ")"
+        return f"{kind} {name}{self.p.symbol(u.entry)}(" + ", ".join(["Ctx *c"] + [" ".join(param(r)) for r in u.param_list]) + ")"
 
     def give(self, u: Unit, where: str) -> str:
         return ", ".join(["c"] + [f"{where}{place(r)}" for r in u.param_list])
@@ -631,7 +664,9 @@ class Flow:
         if k.kind == "u":
             k = k.unit
             first = ((k.live & ~k.params) & dirty | k.weak & recent) & u.local & ~k.params
-            text = f"x{self.p.symbol(k.entry)}({self.give(k, 'l.')});"
+            if k.small:
+                self.wanted.add(k)
+            text = f"{'i' if k.small else 'x'}{self.p.symbol(k.entry)}({self.give(k, 'l.')});"
             if k.result is not None:
                 text = f"l.{place(k.result)} = {text}"
             back = k.out & ~k.sealed & wanted
@@ -684,7 +719,7 @@ class Flow:
             else:
                 t, d, r = self.call(u, n, dirty, recent, seen[pc])
                 if kind == "call":
-                    s = f"c->lr = {p.at(pc + 4)}; {t}"
+                    s = t if n.to.kind == "u" and n.to.unit.small else f"c->lr = {p.at(pc + 4)}; {t}"
                     dirty, recent = (dirty | d, recent | r) if n.cond else (d, r)
                 else:
                     s = f"{t} {self.leave(u, d)}"
@@ -703,7 +738,7 @@ class Flow:
         if pc in p.linked:
             s = linked(w, p.at(pc), n.small)
         else:
-            s = simple(w)
+            s = simple(w, self.is_near(u, w))
         if s is None:
             p.missing.setdefault((op, xo), []).append((pc, w, p.names[u.start]))
             return f"rt_unimplemented(c, {p.at(pc)}, 0x{w:08X}u);"
@@ -719,9 +754,25 @@ class Flow:
             s += " c->r[1] = l.r[1];"
         return s
 
+    def native(self, u: Unit) -> str | None:
+        """A function that the host does in its own way, on the same registers: nobody may look at what else it leaves."""
+        does = self.p.native.get(self.p.names[u.start])
+        if not does or u.entry != u.start or u.after & u.may:
+            return None
+        given = ", ".join(f"r{i}" if u.params >> i & 1 else f"c->r[{i}]" for i in range(3, 3 + does[1]))
+        return (f"/* {self.p.names[u.start]} */\n{self.head(u)}\n{{\n    (void)c;{' (void)r1;' if u.params & R1 else ''}\n    {does[0]}({given});\n"
+                + ("" if u.result is None else "    return 0;\n") + "}\n")
+
+    def inline(self, u: Unit) -> str:
+        """The same function again, for the file that calls it."""
+        text = self.function(u)
+        return "static inline __attribute__((always_inline, unused)) " + text[text.index("\n") + 1:].replace(self.head(u), self.head(u, "i"), 1)
+
     def function(self, u: Unit) -> str:
         p = self.p
         start = u.start
+        if text := self.native(u):
+            return text
         out = [f"/* {p.names[start]}{f' + 0x{u.entry - start:X}' if u.entry != start else ''} */", self.head(u), "{"]
         out.append("    Ctx l;")
         if p.minus:

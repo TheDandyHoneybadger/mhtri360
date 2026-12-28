@@ -88,14 +88,15 @@ MEM_X = {23: "lwz", 55: "lwzu", 87: "lbz", 119: "lbzu", 151: "stw", 183: "stwu",
          311: "lhzu", 343: "lha", 375: "lhau", 407: "sth", 439: "sthu", 535: "lfs", 567: "lfsu", 599: "lfd",
          631: "lfdu", 663: "stfs", 695: "stfsu", 727: "stfd", 759: "stfdu", 983: "stfiwx",
          534: "lwbrx", 790: "lhbrx", 662: "stwbrx", 918: "sthbrx"}
+# {n} and {at}: "" and the address, or, for an access that can only mean memory, "n" and its base and distance
 ACCESS = {
-    "lwz": "c->r[{t}] = rt_r32(ea);", "lbz": "c->r[{t}] = rt_r8(ea);", "lhz": "c->r[{t}] = rt_r16(ea);",
-    "lha": "c->r[{t}] = (uint32_t)(int32_t)(int16_t)rt_r16(ea);",
-    "stw": "rt_w32(ea, c->r[{t}]);", "stb": "rt_w8(ea, (uint8_t)c->r[{t}]);", "sth": "rt_w16(ea, (uint16_t)c->r[{t}]);",
-    "lwbrx": "c->r[{t}] = rt_swap32(rt_r32(ea));", "lhbrx": "c->r[{t}] = rt_swap16(rt_r16(ea));",
-    "stwbrx": "rt_w32(ea, rt_swap32(c->r[{t}]));", "sthbrx": "rt_w16(ea, rt_swap16((uint16_t)c->r[{t}]));",
-    "lfs": "rt_fill(c, {t}, rt_rf32(ea));", "lfd": "c->f[{t}].d = rt_rf64(ea);",
-    "stfs": "rt_wf32(ea, c->f[{t}].d);", "stfd": "rt_wf64(ea, c->f[{t}].d);", "stfiwx": "rt_wfi(ea, c->f[{t}].d);",
+    "lwz": "c->r[{t}] = rt_r{n}32({at});", "lbz": "c->r[{t}] = rt_r{n}8({at});", "lhz": "c->r[{t}] = rt_r{n}16({at});",
+    "lha": "c->r[{t}] = (uint32_t)(int32_t)(int16_t)rt_r{n}16({at});",
+    "stw": "rt_w{n}32({at}, c->r[{t}]);", "stb": "rt_w{n}8({at}, (uint8_t)c->r[{t}]);", "sth": "rt_w{n}16({at}, (uint16_t)c->r[{t}]);",
+    "lwbrx": "c->r[{t}] = rt_swap32(rt_r{n}32({at}));", "lhbrx": "c->r[{t}] = rt_swap16(rt_r{n}16({at}));",
+    "stwbrx": "rt_w{n}32({at}, rt_swap32(c->r[{t}]));", "sthbrx": "rt_w{n}16({at}, rt_swap16((uint16_t)c->r[{t}]));",
+    "lfs": "rt_fill(c, {t}, rt_rf{n}32({at}));", "lfd": "c->f[{t}].d = rt_rf{n}64({at});",
+    "stfs": "rt_wf{n}32({at}, c->f[{t}].d);", "stfd": "rt_wf{n}64({at}, c->f[{t}].d);", "stfiwx": "rt_wfi{n}({at}, c->f[{t}].d);",
 }
 # Cache and ordering instructions with nothing to do: host caches are coherent for the guest's memory
 NOPS = {54: "dcbst", 86: "dcbf", 246: "dcbtst", 278: "dcbt", 470: "dcbi", 598: "sync", 854: "eieio", 982: "icbi"}
@@ -106,23 +107,20 @@ PS5 = {**A5, 10: "sum0", 11: "sum1", 12: "muls0", 13: "muls1", 14: "madds0", 15:
 PS10 = {40: "neg", 72: "mr", 136: "nabs", 264: "abs", 528: "merge00", 560: "merge01", 592: "merge10", 624: "merge11"}
 
 
-STACK = re.compile(r"\brt_([rw])(f?)(\d+)\(")
-
-
-def memory(kind: str, t: int, a: int, ea: str) -> str:
+def memory(kind: str, t: int, a: int, base: str, off: str = "0u", near: bool = False) -> str:
+    """near: the address is one in memory, never a hardware register's."""
     upd = kind[-1] == "u"
-    body = ACCESS[kind[:-1] if upd else kind].format(t=t)
-    if a == 1 and kind != "stfiwx":
-        body = STACK.sub(r"rt_\1\2s\3(", body)
+    near |= a == 1
+    body = ACCESS[kind[:-1] if upd else kind].format(t=t, n="n" if near else "", at="b, d" if near else "b + d")
     # RA is written last: `stwu r1, -N(r1)` stores the old r1
-    return f"{{ uint32_t ea = {ea}; {body}{f' {r(a)} = ea;' if upd else ''} }}"
+    return f"{{ uint32_t b = {base}, d = {off}; {body}{f' {r(a)} = b + d;' if upd else ''} }}"
 
 
 def rc0(w: int, s: str, d: int) -> str:
     return f"{s} rt_cr0(c, {r(d)});" if w & 1 else s
 
 
-def op31(w: int) -> str | None:
+def op31(w: int, near: bool) -> str | None:
     d, a, b = bits(w, 6, 10), bits(w, 11, 15), bits(w, 16, 20)
     x10, x9 = bits(w, 21, 30), bits(w, 22, 30)
     ea = f"{r(a)} + {r(b)}" if a else r(b)
@@ -131,7 +129,7 @@ def op31(w: int) -> str | None:
     if x10 == 824:
         return rc0(w, f"{r(a)} = rt_sraw(c, {r(d)}, {b});", a)
     if x10 in MEM_X:
-        return memory(MEM_X[x10], d, a, ea)
+        return memory(MEM_X[x10], d, a, ea, near=near)
     if x10 in NOPS:
         return f"/* {NOPS[x10]} */"
     if x10 == 0:
@@ -190,7 +188,7 @@ def op31(w: int) -> str | None:
     return None
 
 
-def psq(w: int, indexed: bool) -> str:
+def psq(w: int, indexed: bool, near: bool) -> str:
     t, a = bits(w, 6, 10), bits(w, 11, 15)
     if indexed:
         xo = bits(w, 25, 30)
@@ -200,9 +198,9 @@ def psq(w: int, indexed: bool) -> str:
         op = w >> 26
         one, i, store, upd = bits(w, 16, 16), bits(w, 17, 19), op >= 60, bool(op & 1)
         off = f"0x{sext(w & 0xFFF, 12) & 0xFFFFFFFF:X}u"
-    ea = f"{r(a)} + {off}" if a else off
-    u = f" {r(a)} = ea;" if upd else ""
-    return f"{{ uint32_t ea = {ea}; rt_psq_{'st' if store else 'l'}(c, {t}, ea, {one}, {f'c->gqr[{i}]' if i else '0u'});{u} }}"  # GQR0 is 0 by the ABI
+    base, off = (f"{r(a)} + {off}" if a else off, "0u") if indexed else (r(a) if a else "0u", off)
+    u = f" {r(a)} = b + d;" if upd else ""
+    return f"{{ uint32_t b = {base}, d = {off}; rt_psq_{'st' if store else 'l'}(c, {t}, b, d, {int(near or a == 1)}, {one}, {f'c->gqr[{i}]' if i else '0u'});{u} }}"  # GQR0 is 0 by the ABI
 
 
 def recorded(s: str | None) -> str | None:
@@ -210,13 +208,13 @@ def recorded(s: str | None) -> str | None:
     return s and f"{s} c->cr[1] = c->fpscr >> 28;"
 
 
-def paired(w: int) -> str | None:
+def paired(w: int, near: bool) -> str | None:
     d, a, b, k = (bits(w, i, i + 4) for i in (6, 11, 16, 21))
     x10, x5 = bits(w, 21, 30), w >> 1 & 31
     if bits(w, 25, 30) in (6, 7, 38, 39):
-        return psq(w, True)
+        return psq(w, True, near)
     if w & 1:
-        return recorded(paired(w & ~1))
+        return recorded(paired(w & ~1, near))
     if x10 in PS10:
         return f"rt_ps_{PS10[x10]}(c, {d}, {a}, {b});"
     if x10 in (0, 32, 64, 96):
@@ -277,8 +275,8 @@ def linked(w: int, word: str, small_data: bool) -> str | None:
     return None
 
 
-def simple(w: int) -> str | None:
-    """C for an instruction that doesn't branch; None when it isn't translated."""
+def simple(w: int, near: bool = False) -> str | None:
+    """C for an instruction that doesn't branch; None when it isn't translated. near: see memory."""
     op, d, a = w >> 26, bits(w, 6, 10), bits(w, 11, 15)
     imm, si = w & 0xFFFF, sext(w & 0xFFFF, 16) & 0xFFFFFFFF
     if op == 14:
@@ -286,7 +284,7 @@ def simple(w: int) -> str | None:
     if op == 15:
         return f"{r(d)} = {f'{r(a)} + ' if a else ''}0x{imm << 16:X}u;"
     if op in MEM_D:
-        return memory(MEM_D[op], d, a, f"{r(a)} + 0x{si:X}u" if a else f"0x{si:X}u")
+        return memory(MEM_D[op], d, a, r(a) if a else "0u", f"0x{si:X}u", near)
     if op in (24, 25, 26, 27, 28, 29):
         v = imm << 16 if op & 1 else imm
         if w == 0x60000000:
@@ -294,7 +292,7 @@ def simple(w: int) -> str | None:
         s = f"{r(a)} = {r(d)} {'|' if op < 26 else '^' if op < 28 else '&'} 0x{v:X}u;"
         return s + f" rt_cr0(c, {r(a)});" if op >= 28 else s
     if op == 31:
-        return op31(w)
+        return op31(w, near)
     if op in (20, 21, 23):
         b, m = bits(w, 16, 20), mask(bits(w, 21, 25), bits(w, 26, 30))
         rot = f"rt_rotl({r(d)}, {f'{r(b)} & 31' if op == 23 else b})"
@@ -313,14 +311,14 @@ def simple(w: int) -> str | None:
     if op == 3:
         return f"if (rt_trap({d}, {r(a)}, 0x{si:X}u)) rt_fault(c, \"twi\", PC);"
     if op in (46, 47):
-        ea = f"{f'{r(a)} + ' if a else ''}0x{si:X}u"
-        s = "s" if a == 1 else ""
-        return f"{{ uint32_t ea = {ea}; " + " ".join(
-            f"{r(i)} = rt_r{s}32(ea + {4 * (i - d)});" if op == 46 else f"rt_w{s}32(ea + {4 * (i - d)}, {r(i)});" for i in range(d, 32)) + " }"
+        n, plus = ("n", ",") if near or a == 1 else ("", " +")
+        return f"{{ uint32_t b = {r(a) if a else '0u'}; " + " ".join(
+            f"{r(i)} = rt_r{n}32(b{plus} 0x{si + 4 * (i - d) & 0xFFFFFFFF:X}u);" if op == 46 else
+            f"rt_w{n}32(b{plus} 0x{si + 4 * (i - d) & 0xFFFFFFFF:X}u, {r(i)});" for i in range(d, 32)) + " }"
     if op in (56, 57, 60, 61):
-        return psq(w, False)
+        return psq(w, False, near)
     if op == 4:
-        return paired(w)
+        return paired(w, near)
     if op in (59, 63):
         return floating(w)
     if op == 17:

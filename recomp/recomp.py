@@ -24,6 +24,8 @@ class Program:
     minus = ""  # from a guest address to those of this program
     linked: dict = {}  # instructions that the game's linker completes, and the names they mean
     imports: dict = {}
+    hardware: list = []       # where the code that handles the hardware is
+    native: dict = {}         # name -> (the host's function, how many of r3, r4... it takes)
     SDA21 = rso.SDA21
 
     def __init__(self, dol: dolfile.Dol, funcs: list[symbols.Function], replaced: set[str], exported: set[str],
@@ -95,8 +97,8 @@ class Program:
         known = addr in self.code or addr in self.entries
         return f"{self.symbol(addr)}(c);" if known else f"rt_call(c, {self.at(addr)});"
 
-    def functions(self) -> list[tuple[int, str]]:
-        """Each entry's C."""
+    def functions(self) -> list[tuple[int, str, set]]:
+        """Each entry's C, and the small functions it has written out."""
         flow, out = Flow(self), []
         self.flow = flow
         for e, u in flow.units.items():
@@ -105,8 +107,14 @@ class Program:
                 text = flow.door(u, f"orig_{name}") + f"void {self.symbol(e)}(Ctx *c) {{ hle_{name}(c); }}\n"
             else:
                 text = flow.door(u, self.symbol(e))
-            out.append((e, flow.function(u) + text))
+            flow.wanted = set()
+            out.append((e, flow.function(u) + text, flow.wanted))
         return out
+
+    def body(self, code: list[tuple[int, str, set]]) -> str:
+        """A file: the small functions that the ones in it call, and they."""
+        small = sorted(set().union(*(w for _, _, w in code)), key=lambda u: u.entry)
+        return "\n".join([self.flow.inline(u) for u in small] + [text for _, text, _ in code])
 
     def heads(self) -> str:
         return "".join(f"{self.flow.head(u)};\nvoid {self.symbol(e)}(Ctx *c);\n" for e, u in self.flow.units.items())
@@ -122,7 +130,7 @@ class ModuleProgram(Program):
         self.code = {s: tuple(module.words[pc] for pc in range(s, e, 4)) for s, e in spans.items()}
         self.starts = sorted(self.code)
         self.names = {s: module.names.get(s, f"sub_{s:X}") for s in self.starts}
-        self.replaced, self.missing, self.unknown_targets = set(), {}, set()
+        self.replaced, self.missing, self.unknown_targets, self.native = set(), {}, set(), {}
         self.inner: dict[int, set[int]] = {}
         for t in module.pointers:
             if (o := self.owner(t)) is not None and o != t:
@@ -184,7 +192,7 @@ def generate_modules(modules: list[ModuleProgram], out: Path, per_file: int) -> 
         code = p.functions()
         head = GENERATED + p.heads() + "\n"
         for n in range(0, len(code), per_file):
-            (out / f"code_m{i:02d}_{n // per_file:03d}.c").write_text(head + "\n".join(text for _, text in code[n:n + per_file]))
+            (out / f"code_m{i:02d}_{n // per_file:03d}.c").write_text(head + p.body(code[n:n + per_file]))
         table += "".join(f"void {p.symbol(e)}(Ctx *c);\n" for e in sorted(set(p.code) | set(p.entries)))
         table += f"static const RtFunc funcs_{i}[] = {{\n{rows(p)}}};\n"
         report[name] = {"functions": len(p.starts), "extra_entries": len(p.entries),
@@ -209,7 +217,7 @@ def generate(p: Program, out: Path, per_file: int, modules: list[ModuleProgram] 
         + "".join(f"void hle_{n}(Ctx *c);\nvoid orig_{n}(Ctx *c);\n" for n in hle))
     files = 0
     for i in range(0, len(code), per_file):
-        body = "\n".join(text for _, text in code[i:i + per_file])
+        body = p.body(code[i:i + per_file])
         (out / f"code_{files:04d}.c").write_text('#include "code.h"\n\n' + body)
         files += 1
     module_table, module_report = generate_modules(modules, out, per_file)
@@ -238,7 +246,9 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--sha1", help="stop unless the DOL has this SHA-1")
     ap.add_argument("--replace", type=Path, help="names of functions the host implements, one a line, # comments; "
-                    "@name: one of the game's that the host calls")
+                    "@name: one of the game's that the host calls; =name function n: one that the host does on r3 and what follows, n of them")
+    ap.add_argument("--hardware", type=Path, help="address ranges of the code that passes hardware registers' addresses around, one a "
+                    "line, # comments; elsewhere only a function that has such an address in it is taken to mean them")
     ap.add_argument("--modules", type=Path, help="folder with the game's .rso modules, in it or below")
     ap.add_argument("--allow-missing", action="store_true", help="go on when --replace names an absent function")
     ap.add_argument("--per-file", type=int, default=200)
@@ -249,9 +259,13 @@ def main() -> None:
         raise SystemExit(f"{a.dol}: SHA-1 is {digest}, expected {a.sha1}")
     lines = a.replace.read_text().splitlines() if a.replace else []
     names = {n for n in (line.split("#")[0].strip() for line in lines) if n}
+    Program.native = {w[0][1:]: (w[1], int(w[2])) for w in (n.split() for n in names) if w[0][0] == "="}
+    names = {n for n in names if n[0] != "="}
     exported = {n[1:] for n in names if n[0] == "@"}
     replaced = {n for n in names if n[0] != "@"}
     text = a.symbols.read_text()
+    ranges = a.hardware.read_text().splitlines() if a.hardware else []
+    Program.hardware = [tuple(int(x, 16) for x in line.split()) for line in (x.split("#")[0] for x in ranges) if line.strip()]
     p = Program(dolfile.read(blob), symbols.parse(text), replaced, exported, symbols.labels(text))
     if (absent := (replaced | exported) - set(p.names.values())) and not a.allow_missing:
         raise SystemExit(f"--replace names functions that aren't in the symbols: {', '.join(sorted(absent))}")

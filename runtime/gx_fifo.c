@@ -79,13 +79,7 @@ void rt_fifo_float(double v)
     uint32_t w = wr;
     uint8_t *p = room(w);
     if (!p) { gx_write(rt_u32(v), 4); return; }
-#ifdef __powerpc__
-    float f = (float)v;
-    memcpy(p, &f, 4);
-#else
-    uint32_t x = RT_BE(32, rt_u32(v));
-    memcpy(p, &x, 4);
-#endif
+    rt_store32(p, v);
     went(w + 4, 0);
 }
 
@@ -110,7 +104,7 @@ static struct { uint32_t frames, draws, batches, vertices, copies, programs, ref
 static uint64_t frame_start;
 static uint64_t rested;                      /* us without work */
 
-static float xff(uint32_t i) { return rt_f32(xf[i]); }
+static float xff(uint32_t i) { return *(const RtFloat *)&xf[i]; }
 static uint32_t be(const uint8_t *p, int n) { uint32_t v = 0; while (n--) v = v << 8 | *p++; return v; }
 static int32_t s11(uint32_t v) { return (int32_t)(v << 21) >> 21; }
 
@@ -723,7 +717,8 @@ static void textures(void)
 }
 
 static void row(float *to, uint32_t from, uint32_t n) { for (uint32_t i = 0; i < n; i++) to[i] = xff(from + i); }
-static void rgba(float *o, uint32_t v) { for (int i = 0; i < 4; i++) o[i] = (float)(v >> (24 - 8 * i) & 255) / 255; }
+static float of_255[2048];     /* a colour's part, from -1024 to 1023, over 255: looked up, as a number that goes from integer to float is slow */
+static void rgba(float *o, uint32_t v) { for (int i = 0; i < 4; i++) o[i] = of_255[1024 + (v >> (24 - 8 * i) & 255)]; }
 
 static void vertex_constants(void)
 {
@@ -765,7 +760,7 @@ static float mantissa_float(uint32_t v) { return rt_f32((v & 0x7FF) << 12 | (v >
 static void pixel_constants(void)
 {
     float (*c)[4] = psc;
-    for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) { c[PC_REGISTERS + i][j] = (float)tev_reg[i][j] / 255; c[PC_KONST + i][j] = (float)tev_konst[i][j] / 255; }
+    for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) { c[PC_REGISTERS + i][j] = of_255[1024 + tev_reg[i][j]]; c[PC_KONST + i][j] = of_255[1024 + tev_konst[i][j]]; }
     c[PC_ALPHA][0] = (float)(bp[0xF3] & 255);
     c[PC_ALPHA][1] = (float)(bp[0xF3] >> 8 & 255);
     c[PC_ALPHA][2] = (float)(bp[0x42] & 255) / 255;
@@ -1288,11 +1283,17 @@ void gx_report(void)
     game_report();
 }
 
+static void tables(void)
+{
+    for (int i = 0; i < 32; i++) scales[i] = 1.f / (float)(1u << i);
+    for (int i = 0; i < 2048; i++) of_255[i] = (float)(i - 1024) / 255;
+}
+
 void gx_start(void)
 {
     pthread_attr_t a;
     pthread_t id;
-    for (int i = 0; i < 32; i++) scales[i] = 1.f / (float)(1u << i);
+    tables();
     bp[0x59] = 171 | 171 << 10;
     pthread_attr_init(&a);
     pthread_attr_setstacksize(&a, 1 << 20);
