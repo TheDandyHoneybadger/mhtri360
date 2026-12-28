@@ -119,6 +119,48 @@ void rt_fifo16(uint32_t v);
 void rt_fifo32(uint32_t v);
 void rt_fifo_float(double v);
 #define RT_IS_FIFO(a) (__builtin_constant_p(a) && (a) == 0xCC008000u)
+/* Its ring in the host's memory (gx_fifo.c). at: where the next byte goes; until end nothing but the store is to do;
+ * last: the last byte, if that was all that was written, as a word after 0x61 can be a mark that someone waits for. */
+enum { RT_RING = 1 << 20, RT_FLOATS = 32 };
+typedef struct { uint32_t at, end, last, floats; } RtRing;
+extern RtRing rt_ring;
+extern uint8_t rt_ring_bytes[RT_RING];
+/* Floats wait here for their place in the ring, which is at any byte: the console's CPU stores a float at a multiple of
+ * four only, or stops, and to go through an integer it would have to wait for what it has just stored. */
+extern struct RtFloatAt { uint8_t v[4]; uint32_t at; } rt_ring_floats[RT_FLOATS];
+/* In the game's code itself, where the ring's state stays in registers from one store to the next: read back from where
+ * it was just written, it would stop the console's CPU each time. */
+static inline int rt_ring_free(uint32_t at) { return __builtin_expect((int32_t)(rt_ring.end - at) > 0, 1); }
+static inline void rt_ring_put8(uint32_t v)
+{
+    uint32_t at = rt_ring.at;
+    if (!rt_ring_free(at)) { rt_fifo8(v); return; }
+    rt_ring_bytes[at & (RT_RING - 1)] = (uint8_t)v;
+    rt_ring.at = at + 1;
+    rt_ring.last = v & 0xFF;
+}
+static inline void rt_ring_put16(uint32_t v)
+{
+    uint32_t at = rt_ring.at;
+    uint16_t x = RT_BE(16, (uint16_t)v);
+    if (!rt_ring_free(at)) { rt_fifo16(v); return; }
+    memcpy(rt_ring_bytes + (at & (RT_RING - 1)), &x, 2);
+    rt_ring.at = at + 2;
+    rt_ring.last = 0;
+}
+static inline void rt_ring_put32(uint32_t v)
+{
+    uint32_t at = rt_ring.at, x = RT_BE(32, v);
+    if (!rt_ring_free(at) || (rt_ring.last == 0x61 && (v >> 24) - 0x45 <= 4)) { rt_fifo32(v); return; }
+    memcpy(rt_ring_bytes + (at & (RT_RING - 1)), &x, 4);
+    rt_ring.at = at + 4;
+    rt_ring.last = 0;
+}
+#ifdef RT_GENERATED
+#define rt_fifo8 rt_ring_put8
+#define rt_fifo16 rt_ring_put16
+#define rt_fifo32 rt_ring_put32
+#endif
 static inline void rt_fifo64(uint64_t v) { rt_fifo32((uint32_t)(v >> 32)); rt_fifo32((uint32_t)v); }
 #define RT_ACCESS(n) \
     static inline uint##n##_t rt_r##n(uint32_t a) { \
@@ -304,19 +346,41 @@ static inline double rt_f64(uint64_t u) { double d; memcpy(&d, &u, 8); return d;
 static inline uint64_t rt_u64(double d) { uint64_t u; memcpy(&u, &d, 8); return u; }
 /* Loads and stores of floats. Through an integer register they would go over the host's stack: written, and read back at
  * once, which stops the console's CPU for some 40 cycles each time. */
-#ifdef RT_PPC
-typedef double RtDouble __attribute__((may_alias, aligned(4)));
-static inline double rt_load32(const uint8_t *p) { return *(const RtFloat *)p; }
-static inline double rt_load64(const uint8_t *p) { return *(const RtDouble *)p; }
-static inline void rt_store32(uint8_t *p, double v) { __asm__("stfs%X0 %1,%0" : "=m"(*(uint8_t (*)[4])p) : "d"(v)); }
-static inline void rt_store64(uint8_t *p, double v) { memcpy(p, &v, 8); }
-static inline void rt_storei(uint8_t *p, double v) { __asm__("stfiwx %1,%y0" : "=Z"(*(uint8_t (*)[4])p) : "d"(v)); }
+/* The console's CPU stops at a float that isn't at a multiple of four, as the Wii's does. A PC's doesn't, nor does Xenia:
+ * so it's looked at in every build that isn't for the console. */
+#if defined MHTRI360_XENON || defined RT_CROOKED /* a test with random words */
+#define RT_LEVEL(p) ((void)0)
 #else
-static inline double rt_load32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return rt_f32(RT_BE(32, v)); }
-static inline double rt_load64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return rt_f64(RT_BE(64, v)); }
-static inline void rt_store32(uint8_t *p, double d) { uint32_t v = RT_BE(32, rt_u32(d)); memcpy(p, &v, 4); }
-static inline void rt_store64(uint8_t *p, double d) { uint64_t v = RT_BE(64, rt_u64(d)); memcpy(p, &v, 8); }
-static inline void rt_storei(uint8_t *p, double d) { uint32_t v = RT_BE(32, (uint32_t)rt_u64(d)); memcpy(p, &v, 4); }
+#define RT_LEVEL(p) do { if (__builtin_expect((uintptr_t)(p) & 3, 0)) __builtin_trap(); } while (0)
+#endif
+#ifdef RT_PPC
+typedef double RtDouble __attribute__((may_alias));
+static inline double rt_load32(const uint8_t *p) { RT_LEVEL(p); return *(const RtFloat *)p; }
+/* A double is at a multiple of four in the game now and then, which the console wants to be one of eight */
+static inline double rt_load64(const uint8_t *p)
+{
+    RT_LEVEL(p);
+    if (__builtin_expect(!((uintptr_t)p & 7), 1)) return *(const RtDouble *)p;
+    uint32_t w[2] __attribute__((aligned(8)));
+    double v;
+    memcpy(w, p, 8);
+    memcpy(&v, w, 8);
+    return v;
+}
+static inline void rt_store32(uint8_t *p, double v) { RT_LEVEL(p); __asm__("stfs%X0 %1,%0" : "=m"(*(uint8_t (*)[4])p) : "d"(v)); }
+static inline void rt_store64(uint8_t *p, double v)
+{
+    RT_LEVEL(p);
+    if (__builtin_expect(!((uintptr_t)p & 7), 1)) *(RtDouble *)p = v;
+    else memcpy(p, &v, 8);
+}
+static inline void rt_storei(uint8_t *p, double v) { RT_LEVEL(p); __asm__("stfiwx %1,%y0" : "=Z"(*(uint8_t (*)[4])p) : "d"(v)); }
+#else
+static inline double rt_load32(const uint8_t *p) { RT_LEVEL(p); uint32_t v; memcpy(&v, p, 4); return rt_f32(RT_BE(32, v)); }
+static inline double rt_load64(const uint8_t *p) { RT_LEVEL(p); uint64_t v; memcpy(&v, p, 8); return rt_f64(RT_BE(64, v)); }
+static inline void rt_store32(uint8_t *p, double d) { RT_LEVEL(p); uint32_t v = RT_BE(32, rt_u32(d)); memcpy(p, &v, 4); }
+static inline void rt_store64(uint8_t *p, double d) { RT_LEVEL(p); uint64_t v = RT_BE(64, rt_u64(d)); memcpy(p, &v, 8); }
+static inline void rt_storei(uint8_t *p, double d) { RT_LEVEL(p); uint32_t v = RT_BE(32, (uint32_t)rt_u64(d)); memcpy(p, &v, 4); }
 #endif
 static inline void rt_wfi(uint32_t a, double v)
 {
@@ -327,6 +391,19 @@ static inline void rt_wfi(uint32_t a, double v)
 static inline void rt_wfin(uint32_t b, uint32_t d, double v) { RT_NEAR(b + d, 1); rt_storei(rt_at(b, d), v); }
 double rt_io_float(uint32_t a, int size);
 void rt_io_write_float(uint32_t a, double v, int size);
+static inline void rt_ring_put_float(double v)
+{
+    uint32_t at = rt_ring.at, n = rt_ring.floats;
+    if (!rt_ring_free(at) || __builtin_expect(n >= RT_FLOATS - 1, 0)) { rt_fifo_float(v); return; }
+    rt_store32(rt_ring_floats[n].v, v);
+    rt_ring_floats[n].at = at & (RT_RING - 1);
+    rt_ring.floats = n + 1;
+    rt_ring.at = at + 4;
+    rt_ring.last = 0;
+}
+#ifdef RT_GENERATED
+#define rt_fifo_float rt_ring_put_float
+#endif
 #define RT_FLOAT(n) \
     static inline double rt_rf##n(uint32_t a) { \
         if (__builtin_expect(rt_is_io(a), 0)) return rt_io_float(a, n / 8); \

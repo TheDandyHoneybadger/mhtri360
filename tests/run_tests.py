@@ -242,7 +242,7 @@ int main(void)
     return bad != 0;
 }""" % ("\n".join(fns), ",\n".join(rows)))
     for host, (cc, emu) in HOSTS.items():
-        run(*cc, "-O1", *WARN[1:], "-o", d / f"eff_{host}", d / "eff.c", *CORE, ALONE, "-lpthread", "-lm")
+        run(*cc, "-O1", "-DRT_CROOKED", *WARN[1:], "-o", d / f"eff_{host}", d / "eff.c", *CORE, ALONE, "-lpthread", "-lm")
         run(*emu, d / f"eff_{host}")
         print(f"effects ({host}): {len(words)} words of {len(forms)} forms read and write what flow.py thinks")
 
@@ -601,7 +601,7 @@ def make_disc(d: Path, rng: random.Random) -> int:
 
 def test_system(d: Path, rng: random.Random) -> None:
     make_dol(d, "-O2", "os_guest.c")
-    gen, src = d / "os", [ROOT / "runtime" / f"{n}.c" for n in ("rt_os", "rt_ios", "rt_pad", "game", "main")]
+    gen, src = d / "os", [ROOT / "runtime" / f"{n}.c" for n in ("rt_os", "rt_trap", "rt_ios", "rt_pad", "game", "main")]
     run(sys.executable, ROOT / "recomp/recomp.py", "--dol", d / "guest.dol", "--symbols", d / "symbols.txt", "--out", gen,
         "--replace", ROOT / "config/replace.txt", "--allow-missing")
     for host, (cc, emu) in HOSTS.items():
@@ -666,6 +666,33 @@ def test_graphics(d: Path) -> None:
             raise SystemExit(f"graphics, {how}: {r.stdout}{r.stderr}")
         else:
             print(f"graphics, {how}: {r.stdout.splitlines()[-1]}")
+
+
+def test_trap(d: Path) -> None:
+    """The loads and stores that the console's trap handler does by hand."""
+    names = "lwz lwzu lbz lbzu lhz lhzu lha lhau stw stwu stb stbu sth sthu lfs lfsu lfd lfdu stfs stfsu stfd stfdu".split()
+    lines = [f"{n} {'f' if 'f' in n else 'r'}7,40(r4)" for n in names] + ["lmw r26,40(r4)", "stmw r26,40(r4)"]
+    names = "lwz lwzu lbz lbzu lhz lhzu lha lhau stw stwu stb stbu sth sthu lfs lfsu lfd lfdu stfs stfsu stfd stfdu".split()
+    lines += [f"{n}x {'f' if 'f' in n else 'r'}7,r4,r5" for n in names] + ["stfiwx f7,r4,r5"]
+    lines += [f"{n} r7,r4,r5" for n in ("lwbrx", "lhbrx", "stwbrx", "sthbrx")]
+    words = assemble(lines, d)
+    asm = [".text"]
+    for i, w in enumerate(words):
+        asm.append(f"n_{i}: stwu 1,-112(1)\n stmw 13,24(1)\n mr 31,3\n lwz 4,60(31)\n lwz 5,68(31)\n lwz 7,84(31)\n lfd 7,{0x128 + 56}(31)")
+        asm += [f" lwz {r},{0x18 + 8 * r + 4}(31)" for r in range(26, 31)]
+        many = lines[i].startswith(("lmw", "stmw"))
+        if many:  # r31 goes and comes with the others: the context's place waits on the stack
+            asm.append(f" stw 31,16(1)\n lwz 31,{0x18 + 8 * 31 + 4}(31)")
+        asm.append(f" .long {w}")
+        if many:
+            asm.append(f" lwz 3,16(1)\n stw 31,{0x18 + 8 * 31 + 4}(3)\n mr 31,3")
+        asm += [f" stw {r},{0x18 + 8 * r + 4}(31)" for r in range(26, 31)]
+        asm.append(f" stw 4,60(31)\n stw 7,84(31)\n stfd 7,{0x128 + 56}(31)\n lmw 13,24(1)\n addi 1,1,112\n blr")
+    asm.append('.section .rodata\n.globl insns\ninsns:' + "".join(f"\n .long {w}, n_{i}" for i, w in enumerate(words)))
+    asm.append(f'.globl insn_count\ninsn_count: .long {len(words)}\n.section .note.GNU-stack,"",@progbits')
+    (d / "traps.S").write_text("\n".join(asm) + "\n")
+    run(PPC + "gcc", "-static", *WARN, "-mcpu=750", "-o", d / "trap", ROOT / "tests/trap_test.c", ROOT / "runtime/rt_trap.c", d / "traps.S")
+    print(run(*QEMU, d / "trap"), end="")
 
 
 def test_sound(d: Path) -> None:
@@ -783,6 +810,7 @@ def main() -> None:
             test_paired(d, rng)
             test_effects(d, rng)
             test_assembler(d, rng)
+            test_trap(d)
         if only in ("", "random"):
             seeds = range(int(sys.argv[2]), int(sys.argv[3])) if len(sys.argv) > 3 else range(1, 13)
             test_random(d, seeds)

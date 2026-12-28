@@ -8,6 +8,7 @@
  * Interrupts are taken at polls (RT_LOOP), on the running thread and with a copy of its registers. */
 #include "gx.h"
 #include "rt_audio.h"
+#include "rt_trap.h"
 #include "funcs.h"
 #include <pthread.h>
 #include <semaphore.h>
@@ -247,6 +248,7 @@ void rt_profile_report(void)
 {
     uint32_t n = looks;
     rt_stray();
+    rt_trap_report();
     if (n < 100) return;
     rt_log("[slow] of %u looks, %u%% while nothing ran\n", (unsigned)n, (unsigned)(rests * 100 / n));
     for (int k = 0; k < 40; k++) {
@@ -383,6 +385,7 @@ int rt_boot(const char *dir, unsigned seconds)
     pthread_attr_t a;
     pthread_t id;
     snprintf(path, sizeof path, "%s/image.bin", dir);
+    rt_trap_start();
     if (!rt_init() || !rt_load_image(path)) { rt_log("[boot] can't read %s\n", path); return 1; }
     if (!rt_disc_open(dir)) return 1;
     rt_disc_boot_info();

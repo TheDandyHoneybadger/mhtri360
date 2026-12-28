@@ -11,16 +11,47 @@
 #endif
 
 /* ---- the ring ---- */
-#define RING (1u << 20)
-static uint8_t ring[RING];
-static uint32_t wr, wr_shown, rd_seen;       /* the game thread's: written, shown to the reader, and freed as last seen */
+#define RING ((uint32_t)RT_RING)
+uint8_t rt_ring_bytes[RT_RING];
+RtRing rt_ring;                              /* the game's thread's, and so is what follows */
+struct RtFloatAt rt_ring_floats[RT_FLOATS] __attribute__((aligned(128)));
+#define ring rt_ring_bytes
+#define wr rt_ring.at
+#define last_bytes rt_ring.last
+#define float_count rt_ring.floats
+static uint32_t wr_shown, rd_seen;           /* shown to the reader, and freed as last seen */
 static volatile uint32_t shown, freed;
-static uint32_t last_bytes;                  /* the last command byte and word, to notice marks */
 static int running;
 #define LOAD(v) __atomic_load_n(&(v), __ATOMIC_ACQUIRE)
 #define STORE(v, x) __atomic_store_n(&(v), (x), __ATOMIC_RELEASE)
 
-void gx_publish(void) { if (wr != wr_shown) { wr_shown = wr; STORE(shown, wr); } }
+static void settle(void)
+{
+    for (uint32_t i = 0; i < float_count; i++) memcpy(ring + rt_ring_floats[i].at, rt_ring_floats[i].v, 4);
+    float_count = 0;
+}
+/* How far the game's code goes by itself (ppc_rt.h): while there is room, in one piece, and not yet enough to show */
+static void set_end(void)
+{
+    uint32_t left = 0;
+    if (running && wr - wr_shown < 4096 - 8 && wr + 8 - rd_seen <= RING) {
+        uint32_t room = RING - 7 - (wr - rd_seen), whole = RING - (wr & (RING - 1));
+        left = 4096 - 8 - (wr - wr_shown);
+        if (left > room) left = room;
+        whole = whole > 7 ? whole - 7 : 0;
+        if (left > whole) left = whole;
+    }
+    rt_ring.end = wr + left;
+}
+
+void gx_publish(void)
+{
+    if (wr == wr_shown) return;
+    settle();
+    wr_shown = wr;
+    STORE(shown, wr);
+    set_end();
+}
 
 void gx_write(uint64_t v, int size)
 {
@@ -32,56 +63,15 @@ void gx_write(uint64_t v, int size)
     for (int i = size - 1; i >= 0; i--) ring[wr++ & (RING - 1)] = (uint8_t)(v >> 8 * i);
     /* an end-of-frame mark or a token: someone will wait for it */
     if (size == 4 && last_bytes == 0x61 && ((v >> 24 & 0xFF) == 0x45 || (v >> 24 & 0xFE) == 0x48 || (v >> 24 & 0xFF) == 0x47)) gx_publish();
-    else if (wr - wr_shown >= 4096) gx_publish();
+    else if (wr - wr_shown >= 4096 - 8) gx_publish();
     last_bytes = size == 1 ? (uint32_t)v & 0xFF : 0;
+    set_end();
 }
-
-/* The same for the game's code, whose stores there are of a known size: this is what it does most */
-static inline uint8_t *room(uint32_t w)
-{
-    uint32_t at = w & (RING - 1);
-    return running && w + 8 - rd_seen <= RING && at <= RING - 8 ? ring + at : NULL;
-}
-static inline void went(uint32_t w, uint32_t last)
-{
-    wr = w;
-    last_bytes = last;
-    if (__builtin_expect(w - wr_shown >= 4096, 0)) gx_publish();
-}
-void rt_fifo8(uint32_t v)
-{
-    uint32_t w = wr;
-    uint8_t *p = room(w);
-    if (!p) { gx_write(v & 0xFF, 1); return; }
-    *p = (uint8_t)v;
-    went(w + 1, v & 0xFF);
-}
-void rt_fifo16(uint32_t v)
-{
-    uint32_t w = wr;
-    uint8_t *p = room(w);
-    if (!p) { gx_write(v & 0xFFFF, 2); return; }
-    uint16_t x = RT_BE(16, (uint16_t)v);
-    memcpy(p, &x, 2);
-    went(w + 2, 0);
-}
-void rt_fifo32(uint32_t v)
-{
-    uint32_t w = wr;
-    uint8_t *p = room(w);
-    if (!p || last_bytes == 0x61) { gx_write(v, 4); return; }
-    uint32_t x = RT_BE(32, v);
-    memcpy(p, &x, 4);
-    went(w + 4, 0);
-}
-void rt_fifo_float(double v)
-{
-    uint32_t w = wr;
-    uint8_t *p = room(w);
-    if (!p) { gx_write(rt_u32(v), 4); return; }
-    rt_store32(p, v);
-    went(w + 4, 0);
-}
+/* For the game's code when it can't do it by itself */
+void rt_fifo8(uint32_t v) { gx_write(v & 0xFF, 1); }
+void rt_fifo16(uint32_t v) { gx_write(v & 0xFFFF, 2); }
+void rt_fifo32(uint32_t v) { gx_write(v, 4); }
+void rt_fifo_float(double v) { if (float_count == RT_FLOATS - 1) settle(); gx_write(rt_u32(v), 4); }
 
 static volatile int finishes, tokens;
 static volatile uint32_t token_value;

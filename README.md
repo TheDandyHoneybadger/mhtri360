@@ -82,6 +82,9 @@ python3 tests/run_tests.py
   toca o hardware (`config/replace.txt`): contextos, interrupções, tempo e as chamadas ao IOS.
 - Só o SDK guarda endereços do hardware (`config/hardware.txt`). No resto do jogo, um acesso vai direto à memória, sem
   checagem. Se um deles escrever no hardware sem ninguém ver, o log diz `[wrong] ... unseen`.
+- O processador do console para se um float não estiver num múltiplo de 4, ou se não houver nada no endereço; o Xenia não
+  confere isso. `runtime/rt_trap.c` faz a instrução à mão, escreve `[trap]` no log com o lugar, e o jogo segue. Fora do
+  console, todo acesso a float confere o endereço (`RT_LEVEL`), para que os testes peguem isso antes.
 - Cada thread do jogo tem uma thread do host, e só uma roda por vez (`runtime/rt_os.c`).
 - O disco é a pasta extraída, e a NAND é a pasta `nand` ao lado dela (`runtime/rt_ios.c`). O teste no PC usa outra,
   `nand_teste`. Um save é escrito em `nand/tmp` e copiado para a pasta final, porque o console não move arquivos entre pastas; o

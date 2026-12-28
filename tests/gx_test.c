@@ -47,6 +47,37 @@ static void XFF(uint32_t a, float v) { XF(a, rt_u32(v)); }
 static void go(void) { uint32_t left = run(stream, len, 0); if (left) { printf("%u bytes left over\n", left); failures++; } len = 0; flush(); }
 static uint32_t rnd(void) { static uint32_t s = 12345; s ^= s << 13; s ^= s >> 17; s ^= s << 5; return s; }
 
+/* What the game's code writes, floats and the rest in any order, against the bytes one after another */
+static uint32_t seed_;
+static uint32_t any(void) { seed_ = seed_ * 1664525u + 1013904223u; return seed_ >> 7 ^ seed_ << 9; } /* leaves rnd() as it was */
+static void ring_order(void)
+{
+    static uint8_t want[RING];
+    uint32_t n = 0, wrong = 0, seen = 0, was = 0;
+    running = 1;
+    for (int i = 0; i < 400000; i++) {
+        uint32_t kind = any() % 8, v = kind == 4 && any() & 1 ? 0x61 : kind == 6 && any() & 1 ? 0x45000002 : any();
+        float f = (float)(int32_t)v / 777;
+        if (n + 16 > RING / 2) { gx_publish(); n = 0; STORE(freed, shown); rd_seen = freed; }
+        uint32_t size = kind < 4 ? 4 : kind < 5 ? 1 : kind < 6 ? 2 : 4, x = kind < 4 ? rt_u32(f) : v;
+        for (uint32_t k = 0; k < size; k++) want[(wr + k) & (RING - 1)] = (uint8_t)(x >> 8 * (size - 1 - k));
+        n += size;
+        if (kind < 4) (any() % 9 ? rt_ring_put_float : rt_fifo_float)(f);
+        else if (kind < 5) (any() % 9 ? rt_ring_put8 : rt_fifo8)(v);
+        else if (kind < 6) rt_ring_put16(v);
+        else if (kind < 7) rt_ring_put32(v);
+        else gx_write(v, 4);
+        if (!(any() % 50)) gx_publish();
+        if (last_bytes == 0 && kind == 6 && v == 0x45000002 && was == 0x61 && shown != wr) wrong++; /* a mark is shown at once */
+        was = kind == 4 ? v & 0xFF : 0;
+        for (; seen != shown; seen++) wrong += ring[seen & (RING - 1)] != want[seen & (RING - 1)];
+    }
+    if (wrong) { printf("FAIL %u bytes in the ring\n", wrong); failures++; }
+    running = 0;
+    wr = wr_shown = rd_seen = shown = freed = float_count = 0;
+    set_end();
+}
+
 static void check(const char *what, int ok) { if (!ok) { printf("FAIL %s\n", what); failures++; } }
 static void pixel(int x, int y, uint8_t p[4]) /* in the Wii's coordinates */
 {
@@ -507,6 +538,7 @@ int main(int argc, char **argv)
     keep = argc > 1 && strcmp(argv[1], "-") ? argv[1] : NULL; /* a second argument: with threads for the vertices */
     rt_mem = rt_reserve();
     tables();
+    ring_order();
     gpu_direct = 1;                          /* the pixels are read back between draws */
     if (!rt_mem || !start_jobs(argc > 2 ? 2 : 0) || !gpu_init()) { printf("no OpenGL here: skipped\n"); return 77; }
     scale_y = (float)GPU_HEIGHT / 456;

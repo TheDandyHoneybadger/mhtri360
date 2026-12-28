@@ -13,7 +13,7 @@ if(NOT GAME)
 	message(FATAL_ERROR "no generated code in ${GEN}: run recomp/recomp.py first")
 endif()
 add_executable(mhtri360 ${GAME} runtime/main.c runtime/rt_core.c runtime/rt_hw.c runtime/rt_ios.c runtime/rt_os.c
-	runtime/rt_pad.c runtime/rt_audio.c runtime/ax_mix.c runtime/ax_reverb.c runtime/rt_math.c runtime/thp.c runtime/game.c runtime/gx_fifo.c runtime/gx_shader.c runtime/gx_texture.c runtime/gx_icon.c runtime/gpu_queue.c)
+	runtime/rt_pad.c runtime/rt_audio.c runtime/ax_mix.c runtime/ax_reverb.c runtime/rt_math.c runtime/rt_trap.c runtime/thp.c runtime/game.c runtime/gx_fifo.c runtime/gx_shader.c runtime/gx_texture.c runtime/gx_icon.c runtime/gpu_queue.c)
 target_include_directories(mhtri360 PRIVATE runtime "${GEN}")
 set(ICONS "" CACHE PATH "Where tools/icones.py wrote icones.h, if it did")
 if(ICONS)
