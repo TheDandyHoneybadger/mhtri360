@@ -28,7 +28,7 @@ O renderizador, o som e o controle existem e passam nos testes com programas pr�
 
 1. Baixe este repositório e extraia em uma pasta com uns 10 GB livres.
 2. Arraste o seu `.wbfs` (também serve `.iso` ou `.rvz`) em cima do `mhtri360.bat`.
-3. O resultado sai em `saida_xbox360`. Copie a pasta inteira para o HDD do console e abra o `mhtri360.xex`.
+3. O resultado sai em `saida_xbox360`. Copie a pasta inteira para o HDD do console e abra o `default.xex`.
 
 O `.bat` usa o WSL e instala o Debian se faltar. Na primeira vez ele compila o GCC do
 [xsdk](https://github.com/xenosworks/xsdk), o que leva de 30 a 90 minutos; depois, só refaz o que mudou.
@@ -43,9 +43,28 @@ Os botões seguem a posição que têm no Classic Controller, e a tela mostra os
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Xbox 360 | B | A | Y | X | LB | RB | LT | RT | Start | Back |
 
+O jogo começa no *Classic Style 1*, o do manual. Os outros estilos continuam nas opções do jogo:
+
+| No Xbox 360 | O que faz |
+| --- | --- |
+| Analógico esquerdo | andar |
+| Analógico direito, direcional | câmera |
+| LB | centralizar a câmera; segurado, a janela de itens (X e B escolhem) |
+| RB (segurado) | correr |
+| LT / RT | subir / mergulhar, na água |
+| Y | sacar a arma, atacar |
+| X | usar o item |
+| B | coletar, minerar, entalhar, escalar |
+| A | esquivar, agachar, cancelar |
+| Start | chute; na água, investida |
+| Back | menu do jogo |
+
 Em listas como a do Armory, o jogo mostra "Pointer": segure o analógico esquerdo apertado, mova o ponteiro com o direito (ou
 com o direcional) e escolha com B. No Wii isso era o B do Wii Remote. O aviso da correia do Wii Remote, ao abrir o jogo, é
-pulado.
+pulado, e a conferência do save ("Wii System Memory") é feita sem a sua janela, que só aparece se houver um erro.
+
+No console, o log de cada vez que o jogo é aberto fica em `default.log`, e o `shaders.bin` guarda os shaders já
+compilados, para que as próximas vezes não parem para isso. Ele pode ser apagado: o jogo o faz de novo.
 
 O brilho que o jogo põe sobre a cena, uma cópia borrada dela, vem desligado, para a imagem ficar nítida: um arquivo
 `brilho.txt`, mesmo vazio, na pasta do jogo o traz de volta.
@@ -126,7 +145,7 @@ O console é acessado pelo [xsdk](https://github.com/xenosworks/xsdk). O port de
 ([Matherzinho/NSMBW---Xbox-360-Port](https://github.com/Matherzinho/NSMBW---Xbox-360-Port)) serviu de referência sobre a
 GPU do console, e o mixer de som foi portado dele.
 
-No Xenia Canary, abra o `mhtri360.xex` normalmente. Ele não emula o controlador de vídeo nem deixa gravar na pasta do
+No Xenia Canary, abra o `default.xex` normalmente. Ele não emula o controlador de vídeo nem deixa gravar na pasta do
 jogo, então lá as imagens passam pelo kernel e os saves ficam em `cache:\nand`. O log fica na pasta `cache` do Xenia.
 
 ## Limites conhecidos

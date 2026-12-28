@@ -54,6 +54,18 @@ void rt_stray(void);
 void rt_mtx_concat(uint32_t a, uint32_t b, uint32_t ab);
 void rt_mtx_concat_array(uint32_t a, uint32_t from, uint32_t to, uint32_t n);
 void rt_mtx_copy(uint32_t from, uint32_t to);
+/* The C library's square root: as exact as the game's own, which works out a bit at a time */
+static inline double rt_sqrt(double x)
+{
+    if (x < 0) return __builtin_nan("");
+#ifdef MHTRI360_XENON
+    __asm__("fsqrt %0,%1" : "=d"(x) : "d"(x));
+    return x;
+#else
+    return __builtin_sqrt(x);
+#endif
+}
+static inline double rt_sqrtf(double x) { return (double)(float)rt_sqrt(x); }
 int rt_load_image(const char *path);
 void rt_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
 void rt_call(Ctx *c, uint32_t addr);

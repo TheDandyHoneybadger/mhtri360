@@ -534,11 +534,15 @@ copied 139072
 size 80060
 greys 0
 wide 1
+buttons 11
+arena 101
+style 1110
 buttons 21
-arena 201
-buttons 10
+root 101500
 pointer 20
 strap 14
+save 20000
+save 20111
 hair 1
 faces 1016
 no pad 1
@@ -645,6 +649,40 @@ def test_system(d: Path, rng: random.Random) -> None:
 def have_opengl(d: Path) -> bool:
     (d / "gl.c").write_text("#include <EGL/egl.h>\n#include <GL/gl.h>\nint main(void) { glFinish(); return eglGetError() == 0; }\n")
     return subprocess.run(["gcc", "-o", d / "gl", d / "gl.c", "-lEGL", "-lGL"], capture_output=True).returncode == 0
+
+
+def test_cache(d: Path) -> None:
+    """The compiled shaders' file, from one run to the next."""
+    exe, f = d / "cache_test", d / "shaders.bin"
+    run("gcc", "-std=gnu17", "-O1", *WARN, "-fsanitize=address,undefined", "-fno-sanitize-recover", "-o", exe, ROOT / "tests/cache_test.c", ROOT / "runtime/gpu_cache.c", "-lpthread")
+
+    def expect(want: str, *args: object) -> None:
+        r = subprocess.run([exe, f, *map(str, args)], capture_output=True, text=True, env=os.environ | {"ASAN_OPTIONS": "detect_leaks=0"})
+        if r.returncode or r.stdout.strip() != want:
+            raise SystemExit(f"cache {args}: {r.stdout}{r.stderr}, not {want}")
+    expect("0 0", "a", 0, 120)
+    expect("120 120", "a", 0, 200)
+    b = f.read_bytes()
+    expect("200 200", "a", 0, 200)
+    if f.read_bytes() != b:
+        raise SystemExit("cache: written without anything new")
+    f.write_bytes(b[:-5])                    # switched off while it was being written
+    expect("199 199", "a", 0, 201)
+    expect("201 201", "a", 0, 201)
+    b = bytearray(f.read_bytes())
+    b[len(b) // 2] ^= 4
+    f.write_bytes(b)
+    good = int(subprocess.run([exe, f, "a", "0", "201"], capture_output=True, text=True).stdout.split()[0])
+    if not 60 < good < 140:
+        raise SystemExit(f"cache: {good} of a file damaged in the middle")
+    expect("201 201", "a", 0, 201)
+    expect("0 0", "b", 0, 10)                # another compiler's
+    expect("10 10", "b", 0, 10)
+    for junk in (b"", b"x", bytes(5000)):
+        f.write_bytes(junk)
+        expect("0 0", "b", 0, 10)
+        expect("10 10", "b", 0, 10)
+    print("cache: the shaders' file, whole, cut short, damaged and of another compiler")
 
 
 def test_graphics(d: Path) -> None:
@@ -828,6 +866,7 @@ def main() -> None:
         if only in ("", "sound"):
             test_sound(d)
         if only in ("", "graphics"):
+            test_cache(d)
             test_graphics(d)
     print("all passed")
 

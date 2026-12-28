@@ -116,8 +116,9 @@ cmake --build "$WORK/x360" -j "$JOBS" || {
 	echo "Parou; tentando de novo o que faltou, um arquivo por vez"
 	cmake --build "$WORK/x360" -j 1
 }
-cp "$WORK/x360/mhtri360.xex" "$OUT/"
+rm -f "$OUT/mhtri360.xex"   # o nome que ele tinha ate a v24
+cp "$WORK/x360/mhtri360.xex" "$OUT/default.xex"
 
 printf '\n\033[1;32mPRONTO: %s\033[0m\n' "$OUT"
-echo "Copie a pasta inteira para o HDD do Xbox 360 (RGH/JTAG) e abra o mhtri360.xex."
+echo "Copie a pasta inteira para o HDD do Xbox 360 (RGH/JTAG) e abra o default.xex."
 echo "Ela tem arquivos do seu jogo: nao distribua."

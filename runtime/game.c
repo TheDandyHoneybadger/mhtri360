@@ -8,7 +8,12 @@ void orig_glare_filter_capture(Ctx *c);
 void orig_GXDrawDone(Ctx *c);
 void orig_get_option_cfg__FUc(Ctx *c);
 void orig_get_arena_cfg__FUcUc(Ctx *c);
+void orig_ck_option_cfg__FUc(Ctx *c);
+void orig_ck_arena_cfg(Ctx *c);
+void orig_option_cfg_eq_ck(Ctx *c);
 void orig_strap_task(Ctx *c);
+void orig_save_msg_window_draw(Ctx *c);
+void orig_subTransSet__FUllPUl(Ctx *c);
 void orig_face_draw(Ctx *c);
 void orig_yure_step(Ctx *c);
 void orig_face_tex_load(Ctx *c);
@@ -96,13 +101,31 @@ void hle_SCGetAspectRatio(Ctx *c) { c->r[3] = 1; }
 /* ---- the start ----
  * The console's notice about the Wii Remote's strap comes first, for ten seconds or until a button. The task that shows it
  * also loads and checks the save: its steps 2, to fade it in, and 3, to wait, are left out, and step 4, the way out,
- * starts at its last picture, when the notice is already clear. */
+ * starts at its last picture, when the notice is already clear.
+ * Step 5 is the save: "Checking Wii System Memory.", one request to the NAND a picture for seven files, or the making of
+ * them. Its window isn't shown while all goes well, which are its parts 0, 1 and 3 to 5, and it goes as far as it gets
+ * in most of a picture's time. Part 2 is an error and 6 the answer to it: those stay as they are. */
+enum { SAVE_TEXT = 0x8005A648, STEP = 8, PART = 9, WAIT = 12 };
+static int quiet;
+static int save_check(uint32_t task) { uint32_t part = rt_r8(task + PART); return rt_r8(task + STEP) == 5 && part < 6 && part != 2; }
 void hle_strap_task(Ctx *c)
 {
-    uint32_t task = c->r[3], step = rt_r8(task + 8);
-    if (step == 2 || step == 3) { rt_w8(task + 8, 4); rt_w16(task + 12, 20); }
-    orig_strap_task(c);
+    uint32_t task = c->r[3], step = rt_r8(task + STEP), since = 0;
+    if (step == 2 || step == 3) { rt_w8(task + STEP, 4); rt_w16(task + WAIT, 20); }
+    if (!save_check(task)) { orig_strap_task(c); return; }
+    for (uint64_t start = rt_time_base(); save_check(task) && rt_time_base() - start < TB_HZ / 40;) {
+        if (rt_r8(task + PART) == 3 && rt_r8(task + 10) == 10) rt_w16(task + WAIT, 0); /* a second of "File created." */
+        quiet = 1;
+        c->r[3] = task;
+        orig_strap_task(c);
+        quiet = 0;
+        if (rt_r8(task + STEP) != 5) break;
+        rt_poll(c);                          /* the answer to its request comes as an interrupt */
+        if (rt_ios_busy()) rt_rest(&since); else since = 0;
+    }
 }
+void hle_save_msg_window_draw(Ctx *c) { if (!quiet) orig_save_msg_window_draw(c); }
+void hle_subTransSet__FUllPUl(Ctx *c) { if (!quiet || c->r[3] != SAVE_TEXT) orig_subTransSet__FUllPUl(c); }
 
 /* ---- a hunter's skin and face ----
  * face_draw paints them over two small textures, only when something in them changes, and copies them from the frame
@@ -140,25 +163,44 @@ void hle_yure_step(Ctx *c)
 }
 
 /* ---- the buttons that the game shows ----
- * Option 7 is the controller: 0 the Wii Remote, 1 and 2 the Classic Controller's two kinds. The game shows the buttons
- * of what it says, and it starts at 0 whatever is connected. The pad is always a Classic Controller here, whose letters
- * are the Xbox's, so for 0 the game hears 2, which plays the same. Not from option_cfg_eq_ck: there 0 lets the pad
- * rumble.
+ * Option 7 is the controller: 0 the Wii Remote, 1 the Classic Controller's style 1, and 2 its style 2, where the right
+ * stick strikes instead of turning the camera. The game shows the buttons of what it says, and it starts at 0 whatever
+ * is connected; a Classic Controller then plays by style 2. The pad is always one here, so for 0 the game hears 1, the
+ * one that its manual explains, and the options show that too. Whether it is 0 is only asked to let the controller
+ * rumble, which this one always can: the option for that is another.
  * Option 4 is how the pointer of the lists moves: 0 by aiming the Remote, 1 by its directional pad. There is nothing to
  * aim here, so the pointer hears 1; rt_pad.c gives it the Remote's buttons. */
 void hle_get_option_cfg__FUc(Ctx *c)
 {
     uint32_t option = c->r[3] & 255, from = c->lr;
     orig_get_option_cfg__FUc(c);
-    if (option == 7 && !c->r[3] && !strstr(rt_name(from), "option_cfg_eq_ck")) c->r[3] = 2;
+    if (option == 7 && !c->r[3]) c->r[3] = 1;
     if (option == 4 && strstr(rt_name(from), "ainpc_page")) c->r[3] = 1;
 }
 
 void hle_get_arena_cfg__FUcUc(Ctx *c) /* (player, option): the same in the arena */
 {
-    uint32_t option = c->r[4] & 255, from = c->lr;
+    uint32_t option = c->r[4] & 255;
     orig_get_arena_cfg__FUcUc(c);
-    if (option == 7 && !c->r[3] && !strstr(rt_name(from), "option_cfg_eq_ck")) c->r[3] = 2;
+    if (option == 7 && !c->r[3]) c->r[3] = 1;
+}
+void hle_ck_option_cfg__FUc(Ctx *c)
+{
+    uint32_t option = c->r[3] & 255;
+    orig_ck_option_cfg__FUc(c);
+    if (option == 7 && !c->r[3]) c->r[3] = 1;
+}
+void hle_ck_arena_cfg(Ctx *c)
+{
+    uint32_t option = c->r[4] & 255;
+    orig_ck_arena_cfg(c);
+    if (option == 7 && !c->r[3]) c->r[3] = 1;
+}
+void hle_option_cfg_eq_ck(Ctx *c) /* (player, option, value) */
+{
+    int rumble = (c->r[4] & 255) == 7 && !(c->r[5] & 255);
+    orig_option_cfg_eq_ck(c);
+    if (rumble) c->r[3] = 1;
 }
 
 enum { SPRITES = 0x80794B80, SPRITE_BYTES = 0x24 }; /* a pointer to the game's table of sprites */

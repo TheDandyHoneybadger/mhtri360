@@ -57,9 +57,14 @@ GXDrawDone
 SCGetAspectRatio
 get_option_cfg__FUc
 get_arena_cfg__FUcUc
+ck_option_cfg__FUc
+ck_arena_cfg
+option_cfg_eq_ck
 draw_sprite__FRC10_SPR_DATA_PC10_mh_ivec2_
 put_button_icon_tex__FsssUlUcUcUs
 strap_task
+save_msg_window_draw
+subTransSet__FUllPUl
 face_draw
 face_tex_load
 yure_step
@@ -158,6 +163,11 @@ AXFXReverbHiExpCallback
 AXFXReverbHiExpFreeLines
 AXFXReverbStdExpCallback
 AXFXReverbStdExpFreeLines
+
+# the C library's square root, worked out a bit at a time: the CPU has an instruction (runtime/ppc_rt.h)
+=sqrtf rt_sqrtf f
+=sqrt rt_sqrt f
+=__ieee754_sqrt rt_sqrt f
 
 # matrices, with vector instructions (runtime/rt_math.c)
 =PSMTXConcat rt_mtx_concat 3

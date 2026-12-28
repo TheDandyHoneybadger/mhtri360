@@ -236,6 +236,12 @@ const char *rt_extras(void)
 #endif
 }
 
+int rt_kept_file(const char *name, char *out, size_t room)
+{
+    const char *end = strrchr(nand, '/');
+    return end && snprintf(out, room, "%.*s/%s", (int)(end - nand), nand, name) < (int)room;
+}
+
 static int copy_file(const char *from, const char *to)
 {
     static uint8_t part[16384];
@@ -572,6 +578,7 @@ static void *files(void *arg)
 static void wait_for_jobs(uint32_t upto) { for (uint32_t since = 0; (int32_t)(LOAD(jobs_done) - upto) < 0;) rt_rest(&since); }
 static void files_settled(void) { wait_for_jobs(file_jobs); } /* before anything else is done with the NAND */
 
+int rt_ios_busy(void) { return jobs_told != jobs_in; }
 void rt_ios_tick(void)
 {
     for (; jobs_told != LOAD(jobs_done); jobs_told++)

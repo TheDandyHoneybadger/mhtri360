@@ -235,7 +235,7 @@ def generate(p: Program, out: Path, per_file: int, modules: list[ModuleProgram] 
         "functions": len(p.funcs), "extra_entries": len(p.entries), "files": files, "replaced": hle,
         "text_bytes": text, "covered_bytes": sum(4 * len(w) for w in p.code.values()),
         "untranslated": untranslated(p), "modules": module_report,
-        "own_registers": p.flow.kept, "exposed_by": p.flow.worst, "unknown_targets": [f"0x{t:08X}" for t in sorted(p.unknown_targets)],
+        "own_registers": p.flow.kept, "left": sorted(p.flow.unlike), "exposed_by": p.flow.worst, "unknown_targets": [f"0x{t:08X}" for t in sorted(p.unknown_targets)],
     }
 
 
@@ -246,7 +246,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--sha1", help="stop unless the DOL has this SHA-1")
     ap.add_argument("--replace", type=Path, help="names of functions the host implements, one a line, # comments; "
-                    "@name: one of the game's that the host calls; =name function n: one that the host does on r3 and what follows, n of them")
+                    "@name: one of the game's that the host calls; =name function n: one that the host does on r3 and what follows, n of them, or f: on f1, the result there too")
     ap.add_argument("--hardware", type=Path, help="address ranges of the code that passes hardware registers' addresses around, one a "
                     "line, # comments; elsewhere only a function that has such an address in it is taken to mean them")
     ap.add_argument("--modules", type=Path, help="folder with the game's .rso modules, in it or below")
@@ -259,7 +259,7 @@ def main() -> None:
         raise SystemExit(f"{a.dol}: SHA-1 is {digest}, expected {a.sha1}")
     lines = a.replace.read_text().splitlines() if a.replace else []
     names = {n for n in (line.split("#")[0].strip() for line in lines) if n}
-    Program.native = {w[0][1:]: (w[1], int(w[2])) for w in (n.split() for n in names) if w[0][0] == "="}
+    Program.native = {w[0][1:]: (w[1], w[2]) for w in (n.split() for n in names) if w[0][0] == "="}
     names = {n for n in names if n[0] != "="}
     exported = {n[1:] for n in names if n[0] == "@"}
     replaced = {n for n in names if n[0] != "@"}
@@ -279,6 +279,8 @@ def main() -> None:
           f"{sum(v['count'] for v in report['untranslated'].values())} instructions not translated, "
           f"{len(report['unknown_targets'])} unknown branch targets")
     print("registers: {} of {} functions that save some have them to themselves".format(*report["own_registers"]))
+    if p.flow.unlike:
+        print("left as the game has them: " + ", ".join(sorted(p.flow.unlike)))
     if modules:
         r = report["modules"].values()
         print(f"{len(modules)} modules: {sum(m['functions'] for m in r)} functions, {sum(m['code_bytes'] for m in r)} bytes of code, "

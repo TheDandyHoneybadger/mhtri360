@@ -99,6 +99,9 @@ static uint64_t rested;                      /* us without work */
 
 static float xff(uint32_t i) { return *(const RtFloat *)&xf[i]; }
 static uint32_t be(const uint8_t *p, int n) { uint32_t v = 0; while (n--) v = v << 8 | *p++; return v; }
+static inline uint32_t be2(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return RT_BE(16, v); }
+static inline uint32_t be4(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return RT_BE(32, v); }
+#define RT_LE32(v) (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__ ? __builtin_bswap32(v) : (v))
 static int32_t s11(uint32_t v) { return (int32_t)(v << 21) >> 21; }
 
 /* What a draw needs is worked out again only when a register it comes from has changed */
@@ -123,7 +126,7 @@ typedef struct {
     VecI shift, there;                       /* there: all ones in the lanes that the attribute has */
     VecF scale;
     uint8_t kind, mode, words, format;       /* mode: bytes of the index, 0 in the stream; words: written */
-    uint32_t in_stream, bytes;
+    uint32_t in_stream, bytes, at, to;       /* at: its first byte in a vertex of the stream; to: its first word out */
 } Step;
 /* The formats met so far: a game uses few, and goes back and forth between them. What the GPU is given depends on the
  * attributes alone, so that draws of several formats can still be one. */
@@ -132,6 +135,7 @@ typedef struct {
     Step steps[12];
     uint32_t key[5];                         /* the registers it comes from */
     uint32_t attributes, size, stride;       /* bytes in the stream, words out */
+    uint32_t numbers_at;                     /* the matrices' numbers, among those words */
     uint32_t matrix_mask;
     int matrices, normals3, step_count, array_of[12];
     Attr position, normal, color[2], coord[8];
@@ -206,7 +210,7 @@ static Batch batch;                          /* the draws since a register last 
 
 typedef struct { const uint8_t *base; uint32_t step, last; } Source; /* a step's array: from an element to the next, the last inside the memory */
 
-static VecB gather(const uint8_t *p, const VecB *lanes) /* the bytes from p that lanes numbers */
+static inline VecB gather(const uint8_t *p, const VecB *lanes) /* the bytes from p that lanes numbers */
 {
 #ifdef __ALTIVEC__
     __vector unsigned char start = __builtin_vec_splat(__builtin_vec_lvsl(0, p), 0); /* one permutation for the alignment too */
@@ -217,7 +221,7 @@ static VecB gather(const uint8_t *p, const VecB *lanes) /* the bytes from p that
     return __builtin_shuffle(v, *lanes);
 #endif
 }
-static void store_words(uint32_t *o, VecF v, uint32_t n) /* 2 or 3 of them; what is after may be written over */
+static inline void store_words(uint32_t *o, VecF v, uint32_t n) /* 2 or 3 of them */
 {
 #ifdef __ALTIVEC__
     __vector signed int r = (__vector signed int)v; /* stvewx stores the word that the address picks: all of them are it */
@@ -225,20 +229,8 @@ static void store_words(uint32_t *o, VecF v, uint32_t n) /* 2 or 3 of them; what
     __builtin_vec_ste(__builtin_vec_splat(r, 1), 4, (int *)o);
     if (n > 2) __builtin_vec_ste(__builtin_vec_splat(r, 2), 8, (int *)o);
 #else
-    (void)n;
-    memcpy(o, &v, 16);
+    memcpy(o, &v, 4 * n);
 #endif
-}
-
-static VecF number4(const Step *t, VecI v)
-{
-#ifdef __ALTIVEC__
-    VecI by = t->shift;
-#else
-    int by = t->shift[0]; /* there is one count for all in SSE2 */
-#endif
-    if (t->kind == FLOATS) return (VecF)v;
-    return __builtin_convertvector(t->kind == SIGNED ? v >> by : (VecI)((VecU)v >> by), VecF) * t->scale;
 }
 
 static void add_step(const Attr *a, int array, uint32_t count, int normal, int color)
@@ -276,6 +268,14 @@ static void plan(void) /* the steps of the current format */
     add_step(&fmt->normal, 1, fmt->normal.count, 1, 0);
     for (int i = 0; i < 2; i++) add_step(&fmt->color[i], 2 + i, 0, 0, 1);
     for (int i = 0; i < 8; i++) add_step(&fmt->coord[i], 4 + i, fmt->coord[i].count, 0, 0);
+    uint32_t at = (uint32_t)fmt->matrices, to = 0;
+    for (int i = 0; i < fmt->step_count; i++) {
+        fmt->steps[i].at = at;
+        fmt->steps[i].to = to;
+        at += fmt->steps[i].in_stream;
+        to += fmt->steps[i].words;
+    }
+    fmt->numbers_at = to;
 }
 
 /* The vertices themselves are left to whichever thread is free: a job is a batch, and its pieces are the draws. What a
@@ -296,7 +296,9 @@ static uint32_t pieces_used, sources_used, copied_used, posted_before;
 static volatile uint32_t posted, next_job, ended;
 static int workers;
 
-typedef struct { VecU words[CHUNK / 4 + 32]; uint16_t indices[MAX_INDICES + 3]; } Scratch;
+enum { AHEAD = 64 };
+typedef struct { const uint8_t *from[12][AHEAD]; uint32_t matrix[3][AHEAD]; } Places; /* see find */
+typedef struct { VecU words[CHUNK / 4 + 32]; uint16_t indices[MAX_INDICES + 3]; Places places; } Scratch;
 static Scratch *own;                         /* the renderer's */
 
 static void add_sources(void) /* where the steps' arrays are now */
@@ -314,32 +316,92 @@ static void add_sources(void) /* where the steps' arrays are now */
     }
     sources_old = 0;
 }
-static uint32_t *vertices(const Format *f, uint32_t row, const Source *from, const uint8_t *p, uint32_t n, uint32_t *o)
+/* AHEAD vertices at a time, of as many draws as they are: first where each number of theirs is, asking for it, and then
+ * the numbers, an attribute after another. They are all over the memory, which is some 500 cycles away, and this CPU does
+ * nothing while it waits for what it didn't ask for before. */
+static void find(const Format *f, uint32_t row, const Source *from, const uint8_t *p, uint32_t n, uint32_t at, Places *to)
 {
     static const uint8_t none[48];
-    const Step *end = f->steps + f->step_count;
-    uint32_t mask = f->matrix_mask;
-    while (n--) {
-        uint32_t m[3] = {row, 0, 0};
-        if (mask) for (int i = 0; i < 9; i++) if (mask >> i & 1) {
-            uint32_t v = *p++ & 63u;
-            if (i) m[i / 4] |= v << 8 * (i & 3); else m[0] = v;
-        }
-        const Source *a = from;
-        for (const Step *t = f->steps; t < end; t++, a++) {
-            const uint8_t *e = p;
-            if (t->mode) {
-                uint32_t i = t->mode == 1 ? p[0] : (uint32_t)p[0] << 8 | p[1];
-                e = i <= a->last ? a->base + i * a->step : none;
+    uint32_t mask = f->matrix_mask, size = f->size;
+    if (!mask) for (uint32_t i = 0; i < n; i++) to->matrix[0][at + i] = row;
+    else {
+        const uint8_t *q = p;
+        for (uint32_t i = 0; i < n; i++, q += size) {
+            const uint8_t *b = q;
+            uint32_t m[3] = {row, 0, 0};
+            for (uint32_t k = 0; k < 9; k++) if (mask >> k & 1) {
+                uint32_t v = *b++ & 63u;
+                if (k) m[k / 4] |= v << 8 * (k & 3); else m[0] = v;
             }
-            p += t->in_stream;
-            if (t->kind == COLORS) { *o++ = color_word(e, t->format); continue; }
-            store_words(o, number4(t, (VecI)gather(e, &t->lanes) & t->there), t->words);
-            o += t->words;
+            for (int k = 0; k < 3; k++) to->matrix[k][at + i] = m[k];
         }
-        for (int i = 0; i < 3; i++) if (f->attributes & (uint32_t)HAS_INDEX0 << i) *o++ = m[i];
     }
-    return o;
+    const Step *t = f->steps;
+    for (int s = 0; s < f->step_count; s++, t++, from++) {
+        const uint8_t *q = p + t->at, **o = &to->from[s][at], *base = from->base;
+        uint32_t step = from->step, last = from->last;
+        if (!t->mode) for (uint32_t i = 0; i < n; i++, q += size) o[i] = q;
+        else if (t->mode == 1) for (uint32_t i = 0; i < n; i++, q += size) {
+            uint32_t v = q[0];
+            o[i] = v <= last ? base + v * step : none;
+            __builtin_prefetch(o[i]);
+        } else for (uint32_t i = 0; i < n; i++, q += size) {
+            uint32_t v = be2(q);
+            o[i] = v <= last ? base + v * step : none;
+            __builtin_prefetch(o[i]);
+        }
+    }
+}
+/* One attribute of n vertices, to every stride-th word. Four at a time: a number takes some 40 cycles from its bytes to
+ * its place, and others can follow it a few behind. */
+static inline __attribute__((always_inline)) void numbers(const Step *t, const uint8_t *const *from, uint32_t n, uint32_t *o, uint32_t stride, int kind, uint32_t words)
+{
+    const VecB lanes = t->lanes;
+    const VecI there = t->there;
+    const VecF scale = t->scale;
+#ifdef __ALTIVEC__
+    const VecI by = t->shift;
+#else
+    const int by = t->shift[0];              /* there is one count for all in SSE2 */
+#endif
+#define NUMBER(k) VecI v##k = (VecI)gather(from[k], &lanes) & there
+#define FLOAT(k) VecF f##k = kind == FLOATS ? (VecF)v##k : __builtin_convertvector(kind == SIGNED ? v##k >> by : (VecI)((VecU)v##k >> by), VecF) * scale
+    for (; n >= 4; n -= 4, from += 4, o += 4 * stride) {
+        NUMBER(0); NUMBER(1); NUMBER(2); NUMBER(3);
+        FLOAT(0); FLOAT(1); FLOAT(2); FLOAT(3);
+        store_words(o, f0, words);
+        store_words(o + stride, f1, words);
+        store_words(o + 2 * stride, f2, words);
+        store_words(o + 3 * stride, f3, words);
+    }
+    for (; n; n--, from++, o += stride) { NUMBER(0); FLOAT(0); store_words(o, f0, words); }
+#undef NUMBER
+#undef FLOAT
+}
+static void convert(const Format *f, const Places *at, uint32_t n, uint32_t *o)
+{
+    uint32_t stride = f->stride;
+    const Step *t = f->steps;
+    for (int s = 0; s < f->step_count; s++, t++) {
+        const uint8_t *const *from = at->from[s];
+        uint32_t *to = o + t->to;
+        if (t->kind == COLORS) {
+            if (t->format == 5) for (uint32_t i = 0; i < n; i++, to += stride) { uint32_t v; memcpy(&v, from[i], 4); *to = RT_LE32(v); }
+            else for (uint32_t i = 0; i < n; i++, to += stride) *to = color_word(from[i], t->format);
+        } else switch (t->kind * 2 + (t->words == 3)) {
+        case 2 * FLOATS: numbers(t, from, n, to, stride, FLOATS, 2); break;
+        case 2 * FLOATS + 1: numbers(t, from, n, to, stride, FLOATS, 3); break;
+        case 2 * SIGNED: numbers(t, from, n, to, stride, SIGNED, 2); break;
+        case 2 * SIGNED + 1: numbers(t, from, n, to, stride, SIGNED, 3); break;
+        case 2 * UNSIGNED: numbers(t, from, n, to, stride, UNSIGNED, 2); break;
+        default: numbers(t, from, n, to, stride, UNSIGNED, 3); break;
+        }
+    }
+    uint32_t *to = o + f->numbers_at;
+    for (int k = 0; k < 3; k++) if (f->attributes & (uint32_t)HAS_INDEX0 << k) {
+        for (uint32_t i = 0; i < n; i++) to[i * stride] = at->matrix[k][i];
+        to++;
+    }
 }
 
 static uint32_t index_count(uint32_t kind, uint32_t n)
@@ -389,21 +451,40 @@ static void work(const Job *j, Scratch *s)
 {
     uint32_t *buffer = (uint32_t *)(void *)s->words, at = 0, first = 0;
     volatile uint32_t *to = j->out;
+    const Format *of = NULL;
     uint16_t *index = s->indices;
+    uint32_t found = 0;                      /* vertices in places, all of one format */
     for (uint32_t i = 0; i < j->pieces; i++) {
-        const Piece *q = &j->piece[i];
+        const Piece *q = &j->piece[i], *soon = q + 3 < j->piece + j->pieces ? q + 3 : q;
         const Format *f = &formats[q->format];
         const uint8_t *p = q->p;
+        __builtin_prefetch(soon->p);
+        __builtin_prefetch(soon->p + 128);
+        if (f != of && found) {
+            convert(of, &s->places, found, buffer + at);
+            at += found * j->stride;
+            found = 0;
+        }
+        of = f;
         for (uint32_t left = q->n; left;) {
-            if (at + j->stride > CHUNK) at = pour(s, at, &to, 0);
-            uint32_t n = (CHUNK - at) / j->stride;
-            if (n > left) n = left;
-            at = (uint32_t)(vertices(f, q->row, sources[q->source], p, n, buffer + at) - buffer);
+            if (!found && at + AHEAD * j->stride > CHUNK) at = pour(s, at, &to, 0);
+            uint32_t n = AHEAD - found < left ? AHEAD - found : left;
+            find(f, q->row, sources[q->source], p, n, found, &s->places);
+            found += n;
             p += n * f->size;
             left -= n;
+            if (found == AHEAD) {
+                convert(f, &s->places, AHEAD, buffer + at);
+                at += AHEAD * j->stride;
+                found = 0;
+            }
         }
         index = indices(index, q->kind, first, q->n);
         first += q->n;
+    }
+    if (found) {
+        convert(of, &s->places, found, buffer + at);
+        at += found * j->stride;
     }
     if (j->indices & 1) index[0] = index[-1];
     for (uint32_t i = 0, n = (j->indices + 1) / 2; i < n;) {
@@ -471,15 +552,15 @@ static int start_jobs(int threads)
 }
 
 static uint32_t map_reg(int map, uint32_t r);
+static int title_sheet(void) { return (map_reg(0, 8) & 0xFFFFFF) == (5 << 20 | 255 << 10 | 767); }
 
 /* The title's "PRESS A" isn't one of the game's sprites, whose buttons runtime/game.c knows: a module draws it. So it is
  * known by its part of its sheet, 768x256 in RGB5A3. */
 static int title_button(uint32_t kind, const uint8_t *p, uint32_t n)
 {
     static const uint32_t part[4] = {524, 187, 555, 219};
-    uint32_t image = map_reg(0, 8);
     static int told, found;
-    if (n != 4 || kind > 4 || (image & 0xFFFFFF) != (5 << 20 | 255 << 10 | 767) || !(xf[0x1026] & 1)) return 0;
+    if (n != 4 || kind > 4 || !title_sheet() || !(xf[0x1026] & 1)) return 0;
     if (fmt->coord[0].mode != 1 || fmt->coord[0].format != 4 || fmt->coord[0].count != 2 || fmt->matrices || fmt->position.mode != 1 || fmt->normal.mode ||
         (fmt->position.format != 3 && fmt->position.format != 4)) {
         if (told < 12) { told++; rt_log("[title] vertices of another kind: %X %X %X\n", cp[0x50], cp[0x60], fmt->attributes); }
@@ -508,22 +589,53 @@ static int title_button(uint32_t kind, const uint8_t *p, uint32_t n)
     return ICON_B;                           /* the Classic Controller's A, by its place */
 }
 
-static void draw(uint32_t kind, const uint8_t *p, uint32_t n, int stays) /* whether p is in the game's memory */
+/* The draws that follow one, by the same format and with nothing between them: a model's list is hundreds of small
+ * strips. p is after the first, which was taken; returns where they end. They stay where they are. */
+static const uint8_t *draws(const uint8_t *p, const uint8_t *end, uint32_t vat)
+{
+    uint32_t size = fmt->size, stride = fmt->stride, words = batch.words, vertices = batch.vertices, all = batch.indices;
+    int primitive = batch.primitive;
+    Piece *first = &pieces[pieces_used + batch.pieces], *q = first, *last = pieces + PIECES - 1;
+    const uint16_t source = (uint16_t)(sources_used - 1);
+    const uint8_t format = (uint8_t)(fmt - formats);
+    while (end - p >= 3 && q < last) {
+        uint32_t op = p[0];
+        if (op < 0x80 || op >= 0xC0 || (op & 7) != vat) break;
+        uint32_t kind = op >> 3 & 7, n = be2(p + 1), more = index_count(kind, n);
+        const uint8_t *next = p + 3 + n * size;
+        if (!n || (kind >= 7 ? 2 : kind >= 5 ? 1 : 0) != primitive || next > end || vertices + n > MAX_VERTICES || n * 3 > MAX_INDICES ||
+            all + more > MAX_INDICES || words + n * stride > MAX_WORDS) break;
+        __builtin_prefetch(next + 256);
+        *q++ = (Piece){p + 3, (uint16_t)n, source, (uint8_t)kind, format, 0};
+        words += n * stride;
+        vertices += n;
+        all += more;
+        p = next;
+    }
+    batch.words = words;
+    batch.vertices = vertices;
+    batch.indices = all;
+    batch.pieces += (uint32_t)(q - first);
+    count.draws += (uint32_t)(q - first);
+    return p;
+}
+
+static int draw(uint32_t kind, const uint8_t *p, uint32_t n, int stays) /* whether p is in the game's memory; 1 if it was taken */
 {
     static uint32_t warned;
     int primitive = kind >= 7 ? 2 : kind >= 5 ? 1 : 0;
-    if (!fmt->position.mode || !n) return;
-    if ((bp[0] >> 14 & 3) == 3 && !primitive) return;       /* both faces culled */
+    if (!fmt->position.mode || !n) return 0;
+    if ((bp[0] >> 14 & 3) == 3 && !primitive) return 0;     /* both faces culled */
     if (!bp[0x74] && title_button(kind, p, n)) {
         changed(D_TEXTURE);
         bp[0x74] = ICON_B;
         draw(kind, p, n, stays);
         changed(D_TEXTURE);
         bp[0x74] = 0;
-        return;
+        return 0;
     }
     count.draws++;
-    if (n * 3 > MAX_INDICES || n > MAX_VERTICES) { if (!warned++) rt_log("[gx] a draw of %u vertices is too big\n", n); return; }
+    if (n * 3 > MAX_INDICES || n > MAX_VERTICES) { if (!warned++) rt_log("[gx] a draw of %u vertices is too big\n", n); return 0; }
     uint32_t bytes = n * fmt->size + 16, more = index_count(kind, n); /* a vertex's numbers are read 16 bytes at a time */
     if (batch.words + n * fmt->stride > MAX_WORDS || batch.vertices + n > MAX_VERTICES || batch.indices + more > MAX_INDICES || primitive != batch.primitive) hold();
     if (pieces_used + batch.pieces == PIECES || sources_used == SOURCES || (!stays && copied_used + bytes > INLINE)) { flush(); finish_jobs(); }
@@ -540,6 +652,7 @@ static void draw(uint32_t kind, const uint8_t *p, uint32_t n, int stays) /* whet
     batch.indices += more;
     batch.vertices += n;
     if (!stays) { flush(); finish_jobs(); }  /* a huge one */
+    return stays;
 }
 
 /* ---- the state of a draw ---- */
@@ -757,7 +870,7 @@ static void textures(void)
     }
 }
 
-static void row(float *to, uint32_t from, uint32_t n) { for (uint32_t i = 0; i < n; i++) to[i] = xff(from + i); }
+static void row(float *to, uint32_t from, uint32_t n) { memcpy(to, xf + from, 4 * n); } /* their bytes are a float's */
 static float of_255[2048];     /* a colour's part, from -1024 to 1023, over 255: looked up, as a number that goes from integer to float is slow */
 static void rgba(float *o, uint32_t v) { for (int i = 0; i < 4; i++) o[i] = of_255[1024 + (v >> (24 - 8 * i) & 255)]; }
 
@@ -985,7 +1098,7 @@ static void hold(void)
     if (dirty & D_CONST_PS) pixel_constants();
     if (dirty & D_STATE) state();
     if (fmt->matrix_mask && dirty & D_ROWS) {
-        for (uint32_t i = 0; i < 64; i++) row(vsc[VC_ROWS + i], 4 * i, 4);
+        memcpy(vsc[VC_ROWS], xf, 64 * sizeof *vsc);
         for (uint32_t i = 0; i < 32; i++) row(vsc[VC_NORMAL_ROWS + i], 0x400 + 3 * i, 3);
     }
     dirty = dirty & D_ROWS && !fmt->matrix_mask ? D_ROWS : 0;
@@ -1285,36 +1398,37 @@ static uint32_t run(const uint8_t *p, uint32_t size, int depth)
         if (op == 0 || op == 0x48 || op == 0x44) { p++; continue; }
         if (op == 0x61) {
             if (left < 5) break;
-            write_bp(be(p + 1, 4));
+            write_bp(be4(p + 1));
             p += 5;
         } else if (op == 0x08) {
             if (left < 6) break;
-            write_cp(p[1], be(p + 2, 4));
+            write_cp(p[1], be4(p + 2));
             p += 6;
         } else if (op == 0x10) {
             if (left < 5) break;
-            uint32_t n = be(p + 1, 2) % 16 + 1, a = be(p + 3, 2);
+            uint32_t n = be2(p + 1) % 16 + 1, a = be2(p + 3);
             if (left < 5 + 4 * n) break;
-            for (uint32_t i = 0; i < n; i++) write_xf(a + i, be(p + 5 + 4 * i, 4));
+            for (uint32_t i = 0; i < n; i++) write_xf(a + i, be4(p + 5 + 4 * i));
             p += 5 + 4 * n;
         } else if (op == 0x20 || op == 0x28 || op == 0x30 || op == 0x38) {
             if (left < 5) break;
-            uint32_t array = 12 + ((op - 0x20) >> 3), i = be(p + 1, 2), v = be(p + 3, 2), n = (v >> 12) + 1;
+            uint32_t array = 12 + ((op - 0x20) >> 3), i = be2(p + 1), v = be2(p + 3), n = (v >> 12) + 1;
             uint32_t addr = 0x80000000u | (cp[0xA0 + array] + i * (cp[0xB0 + array] & 0xFF));
-            if (rt_range(addr, 4 * n)) for (uint32_t k = 0; k < n; k++) write_xf((v & 0xFFF) + k, be(rt_ptr(addr) + 4 * k, 4));
+            if (rt_range(addr, 4 * n)) for (uint32_t k = 0; k < n; k++) write_xf((v & 0xFFF) + k, be4(rt_ptr(addr) + 4 * k));
             p += 5;
         } else if (op == 0x40) {
             if (left < 9) break;
-            uint32_t addr = 0x80000000u | (be(p + 1, 4) & 0x1FFFFFE0), n = be(p + 5, 4);
+            uint32_t addr = 0x80000000u | (be4(p + 1) & 0x1FFFFFE0), n = be4(p + 5);
             if (depth < 1 && rt_range(addr, n)) run(rt_ptr(addr), n, depth + 1);
             p += 9;
         } else if (op >= 0x80 && op < 0xC0) {
             if (left < 3) break;
-            uint32_t n = be(p + 1, 2);
+            uint32_t n = be2(p + 1);
             if (fmt_vat != (int)(op & 7)) { changed(D_FORMAT); vertex_format(op & 7); }
             if (left < 3 + n * fmt->size) break;
-            draw((op >> 3) & 7, p + 3, n, depth);
+            int taken = draw((op >> 3) & 7, p + 3, n, depth);
             p += 3 + n * fmt->size;
+            if (taken && depth && batch.pieces && !title_sheet()) p = draws(p, end, op & 7);
         } else {
             if (warned++ < 10) rt_log("[gx] %02X isn't a command (%s, %u bytes left)\n", op, depth ? "in a display list" : "in the stream", left);
             p++;

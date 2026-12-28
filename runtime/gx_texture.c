@@ -96,6 +96,7 @@ static uint32_t hash_of(const uint8_t *p, uint32_t bytes)
     uint32_t h = bytes * 0x9E3779B1u, words = bytes / 4, step = words > 2048 ? words / 1024 | 1 : 1;
     for (uint32_t i = 0; i < words; i += step) {
         uint32_t v;
+        __builtin_prefetch(p + 4 * i + (step > 1 ? 32 * step : 512)); /* each is far away: the next eight are asked for meanwhile */
         memcpy(&v, p + 4 * i, 4);
         h = (h ^ v) * 0x01000193u;
         h ^= h >> 15;

@@ -43,7 +43,7 @@ int main(void)
     for (uint32_t i = 0; i < 0x1800000; i++) rt_mem[i] = (uint8_t)rnd();
     for (int t = 0; t < 4000; t++) {
         uint32_t pf = rnd() % 5, nf = rnd() % 5, tf = rnd() % 5, p3 = rnd() & 1, t2 = rnd() & 1, n9 = !(rnd() % 4), ps = rnd() & 31, ts = rnd() & 31;
-        uint32_t pm = 1 + rnd() % 3, nm = rnd() % 4, cm = rnd() % 4, tm = rnd() % 4, cf = rnd() % 6, mats = rnd() % 3 ? 0 : rnd() & 0x1FF, n = 1 + rnd() % 9, words = 0;
+        uint32_t pm = 1 + rnd() % 3, nm = rnd() % 4, cm = rnd() % 4, tm = rnd() % 4, cf = rnd() % 6, mats = rnd() % 3 ? 0 : rnd() & 0x1FF, n = 1 + rnd() % (rnd() % 4 ? 9 : AHEAD), words = 0;
         if (nf == 0 || nf == 2) nf++;            /* normals have a sign */
         cp[0x50] = mats | pm << 9 | nm << 11 | cm << 13;
         cp[0x60] = tm << 2;                      /* the second coordinate */
@@ -57,7 +57,12 @@ int main(void)
         const uint8_t *p = stream + (rnd() & 15);
         sources_used = 0;
         add_sources();
-        uint32_t *stop = vertices(fmt, cp[0x30], sources[0], p, n, o);
+        static Places places;
+        uint32_t part = rnd() % n;               /* as two draws may be */
+        find(fmt, cp[0x30], sources[0], p, part, 0, &places);
+        find(fmt, cp[0x30], sources[0], p + part * fmt->size, n - part, part, &places);
+        uint32_t after = o[n * fmt->stride];
+        convert(fmt, &places, n, o);
         for (uint32_t v = 0; v < n; v++) {
             uint8_t m[12] = {(uint8_t)cp[0x30]};
             for (int i = 0; i < 9; i++) if (mats >> i & 1) m[i] = *p++ & 63;
@@ -82,7 +87,7 @@ int main(void)
                 if (o[words] != want[i] && a != b && !(a != a && b != b)) { printf("case %d, vertex %u, word %u: %08X, not %08X\n", t, v, i, o[words], want[i]); return 1; }
             }
         }
-        if (stop != o + words || words != n * fmt->stride) { printf("case %d: %u words\n", t, (unsigned)(stop - o)); return 1; }
+        if (words != n * fmt->stride || o[words] != after) { printf("case %d: %u words\n", t, (unsigned)words); return 1; }
         cases++;
     }
     printf("%d vertex formats\n", cases);

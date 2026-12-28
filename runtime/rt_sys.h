@@ -31,7 +31,9 @@ int rt_disc_open(const char *dir);                      /* the folder with sys/ 
 void rt_disc_read(uint64_t off, uint32_t addr, uint32_t size);
 void rt_nand_init(void);
 void rt_ios_tick(void);                                 /* the callbacks of the reads and writes that are done */
+int rt_ios_busy(void);                                  /* with some of them still to do */
 void rt_rest(uint32_t *since);                           /* for a loop that waits; *since starts at 0 */
+int rt_kept_file(const char *name, char *out, size_t room); /* the path of a file of the port's own, beside the NAND's folder; once that is there */
 int rt_option(const char *name);                        /* whether <name>.txt is in the game's folder */
 const char *rt_extras(void);                            /* a folder for what helps development, or NULL */
 void rt_disc_boot_info(void);                           /* what the console's loader leaves in low memory */

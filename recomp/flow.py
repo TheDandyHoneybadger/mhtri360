@@ -153,6 +153,7 @@ class Flow:
                 k.callers.add(u)
         self.so = any(n.special and (n.w >> 26 == 31) and bits(n.w, 21, 30) not in (339, 533, 661)
                       for u in self.units.values() if p.names[u.start] not in p.replaced for n in u.insns.values())
+        self.unlike: set[str] = set()   # those that the host was to do, but someone reads more from them than their result
         self.wanted: set[Unit] = set()  # the small functions that were written out since this was emptied
         self.base = {r: v for r in (2, 13) if (v := self.small_data(r)) is not None}
         self.find_private()
@@ -757,11 +758,23 @@ class Flow:
     def native(self, u: Unit) -> str | None:
         """A function that the host does in its own way, on the same registers: nobody may look at what else it leaves."""
         does = self.p.native.get(self.p.names[u.start])
-        if not does or u.entry != u.start or u.after & u.may:
+        if not does or u.entry != u.start:
             return None
-        given = ", ".join(f"r{i}" if u.params >> i & 1 else f"c->r[{i}]" for i in range(3, 3 + does[1]))
-        return (f"/* {self.p.names[u.start]} */\n{self.head(u)}\n{{\n    (void)c;{' (void)r1;' if u.params & R1 else ''}\n    {does[0]}({given});\n"
-                + ("" if u.result is None else "    return 0;\n") + "}\n")
+        if u.after & u.may & ~(1 << F + 1 | 1 << P + 1 if does[1] == "f" else 0):
+            self.unlike.add(self.p.names[u.start])
+            return None
+        extra = " (void)r1;" if u.params & R1 else ""
+        if does[1] == "f":      # of f1, into f1
+            given = "f1" if u.params >> F + 1 & 1 else "c->f[1].d"
+            both = f" c->ps1[1].d = {'f1' if u.result == F + 1 else 'c->f[1].d'};" if u.out >> P + 1 & 1 else ""
+            does = (f"f1 = {does[0]}({given});{both} return f1;" if u.result == F + 1 else
+                    f"c->f[1].d = {does[0]}({given});{both}{' return 0;' if u.result == 3 else ''}")
+            if u.result == F + 1 and not u.params >> F + 1 & 1:
+                does = "double " + does
+        else:
+            given = ", ".join(f"r{i}" if u.params >> i & 1 else f"c->r[{i}]" for i in range(3, 3 + int(does[1])))
+            does = f"{does[0]}({given});{'' if u.result is None else ' return 0;'}"
+        return f"/* {self.p.names[u.start]} */\n{self.head(u)}\n{{\n    (void)c;{extra}\n    {does}\n}}\n"
 
     def inline(self, u: Unit) -> str:
         """The same function again, for the file that calls it."""

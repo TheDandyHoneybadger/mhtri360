@@ -1,12 +1,15 @@
 /* The console's GPU, through xsdk. The target is in eDRAM; the picture and the game's copies of its frame buffer are
- * resolves from it. Shaders are compiled here, on the console, as the game first needs them. */
+ * resolves from it. Shaders are compiled here, on the console, as the game first needs them, and kept (gpu_cache.c). */
 #include "gx.h"
+#include "gpu_cache.h"
+#include "rt_sys.h"
 #include "gpu_private.h" /* xsdk's own: xsdk_gpu_swap */
 #include <stdlib.h>
 #include <xsdk/gpu.h>
 #include <xsdk/present.h>
 #include <xsdk/shader.h>
 #include <xsdk/texture.h>
+#include <xsdk/thread.h>
 #include <xsdk/xsc.h>
 
 struct GpuTexture { XsdkTexture t; uint32_t page, pages, serial; }; /* serial: a pointer may come back for another texture */
@@ -14,8 +17,7 @@ static uint32_t serials;
 struct GpuProgram {
     XsdkShader vs, ps;
     int8_t slot[8];                          /* a texture map's fetch constant */
-    float (*literals[2])[4];
-    uint16_t *literal_regs[2];
+    const struct Literal *literals[2];
     uint32_t literal_count[2], stride;
 };
 
@@ -180,34 +182,64 @@ void dev_copy_texture(GpuTexture *t, uint32_t rows)
 }
 
 /* ---- shaders ---- */
-static int compile(const uint32_t *words, uint32_t count, XsdkShader *shader, GpuProgram *p, int pixel)
+void gpu_cache_thread(void)
+{
+    (void)xsdk_thread_move(1);               /* nobody else's; behind others it would keep locks that they need */
+}
+/* A shader as the file keeps it: this, its literals, and then its container */
+typedef struct { uint32_t literals, container_bytes; int8_t slot[8]; } Kept;
+typedef struct Literal { uint32_t reg; float value[4]; } Literal;
+
+static Kept *make(const uint32_t *words, uint32_t count, int pixel, uint32_t *bytes)
 {
     XsdkXscOptions o;
     XsdkXscShader x;
     xsdk_xsc_default_options(&o);
     o.optimize = true;
     XsdkXscStatus s = xsdk_xsc_compile(words, count, &o, &x);
-    if (s != XSDK_XSC_OK) { rt_log("[gpu] a %s shader wasn't compiled (%d): %s\n", pixel ? "pixel" : "vertex", (int)s, x.message); return 0; }
-    /* the container has to outlive the shader, and be aligned as words */
-    uint32_t *box = malloc((x.container_bytes + 3) & ~3u);
-    int ok = box != NULL;
-    if (ok) { memcpy(box, x.container, x.container_bytes); ok = xsdk_shader_load(shader, box, x.container_bytes) >= 0; }
-    p->literals[pixel] = calloc(x.need_count + 1, sizeof *p->literals[pixel]);
-    p->literal_regs[pixel] = calloc(x.need_count + 1, sizeof *p->literal_regs[pixel]);
-    ok = ok && p->literals[pixel] && p->literal_regs[pixel];
-    for (size_t i = 0; ok && i < x.need_count; i++) {
-        if (x.needs[i].kind != XSDK_XSC_LITERAL) { rt_log("[gpu] a shader needs a loop or an array\n"); ok = 0; break; }
-        uint32_t n = p->literal_count[pixel]++;
-        p->literal_regs[pixel][n] = (uint16_t)x.needs[i].reg;
-        for (int j = 0; j < 4; j++) p->literals[pixel][n][j] = (float)x.needs[i].value[j];
+    if (s != XSDK_XSC_OK) { rt_log("[gpu] a %s shader wasn't compiled (%d): %s\n", pixel ? "pixel" : "vertex", (int)s, x.message); return NULL; }
+    *bytes = (uint32_t)(sizeof(Kept) + x.need_count * sizeof(Literal) + ((x.container_bytes + 3) & ~(size_t)3));
+    Kept *k = calloc(1, *bytes);
+    int ok = k != NULL;
+    if (ok) {
+        Literal *l = (Literal *)(k + 1);
+        k->literals = (uint32_t)x.need_count;
+        k->container_bytes = (uint32_t)x.container_bytes;
+        memset(k->slot, -1, sizeof k->slot);
+        for (size_t i = 0; i < x.need_count; i++, l++) {
+            if (x.needs[i].kind != XSDK_XSC_LITERAL) { rt_log("[gpu] a shader needs a loop or an array\n"); ok = 0; break; }
+            l->reg = x.needs[i].reg;
+            for (int j = 0; j < 4; j++) l->value[j] = (float)x.needs[i].value[j];
+        }
+        if (ok) memcpy(l, x.container, x.container_bytes);
     }
     for (size_t i = 0; ok && i < x.resource_count; i++) {
         const XsdkXscResource *r = &x.resources[i];
-        if (r->kind == XSDK_XSC_SAMPLER && r->binding >= 2 && r->binding < 10) p->slot[r->binding - 2] = (int8_t)r->reg;
+        if (r->kind == XSDK_XSC_SAMPLER && r->binding >= 2 && r->binding < 10) k->slot[r->binding - 2] = (int8_t)r->reg;
         else if (r->kind == XSDK_XSC_UNIFORM_BUFFER && r->reg) { rt_log("[gpu] a shader's constants start at %u\n", (unsigned)r->reg); ok = 0; }
     }
     xsdk_xsc_free(&x);
-    return ok;
+    if (!ok) { free(k); return NULL; }
+    return k;
+}
+static int compile(const uint32_t *words, uint32_t count, XsdkShader *shader, GpuProgram *p, int pixel)
+{
+    static int open;
+    if (!open++) {
+        char path[400];
+        if (rt_kept_file("shaders.bin", path, sizeof path)) rt_log("[gpu] %u shaders from earlier runs\n", (unsigned)gpu_cache_open(path, xsdk_xsc_version()));
+    }
+    uint32_t bytes = 0;
+    const Kept *k = gpu_cache_find(words, count, &bytes);
+    if (!k) {                                /* what it is made of outlives the shader, here and there */
+        if (!(k = make(words, count, pixel, &bytes))) return 0;
+        gpu_cache_add(words, count, k, bytes, 1);
+    }
+    const Literal *l = (const Literal *)(k + 1);
+    p->literal_count[pixel] = k->literals;
+    p->literals[pixel] = l;
+    if (pixel) memcpy(p->slot, k->slot, sizeof p->slot);
+    return xsdk_shader_load(shader, (const uint32_t *)(const void *)(l + k->literals), k->container_bytes) >= 0;
 }
 
 int dev_program(GpuProgram *p, const uint32_t *vs, uint32_t vs_words, const uint32_t *ps, uint32_t ps_words, const GpuAttr *attrs, uint32_t count, uint32_t stride_words)
@@ -215,7 +247,6 @@ int dev_program(GpuProgram *p, const uint32_t *vs, uint32_t vs_words, const uint
     static const uint32_t formats[] = {XSDK_VERTEX_FLOAT2, XSDK_VERTEX_FLOAT3, XSDK_VERTEX_UBYTE4N, XSDK_VERTEX_UBYTE4};
     XsdkVertexElement e[15] = {0};
     uint32_t stride = stride_words * 4;
-    memset(p->slot, -1, sizeof p->slot);
     if (!compile(vs, vs_words, &p->vs, p, 0) || !compile(ps, ps_words, &p->ps, p, 1)) return 0;
     for (uint32_t i = 0; i < count; i++) {
         uint32_t l = attrs[i].location;
@@ -284,7 +315,7 @@ void dev_draw(const GpuDraw *d)
     if (all || d->program != old.program) {
         xsdk_gpu_set_shaders(&d->program->vs, &d->program->ps);
         for (int k = 0; k < 2; k++)
-            for (uint32_t i = 0; i < d->program->literal_count[k]; i++) constants(k, d->program->literal_regs[k][i], (const float (*)[4])&d->program->literals[k][i], 1);
+            for (uint32_t i = 0; i < d->program->literal_count[k]; i++) constants(k, d->program->literals[k][i].reg, (const float (*)[4])&d->program->literals[k][i].value, 1);
     }
     const float (*v)[4] = (const float (*)[4])d->vs_const;
     for (uint32_t i = 0; i < d->run_count; v += d->runs[i++].n) constants(0, d->runs[i].at, v, d->runs[i].n);

@@ -182,8 +182,28 @@ STUB u8 get_option_cfg__FUc(u8 i) { return options[i]; }
 STUB u8 get_arena_cfg__FUcUc(u8 player, u8 i) { (void)player; return options[i]; }
 STUB u8 ainpc_page_dpd_ready_ck(void) { return (u8)(get_option_cfg__FUc(4) + 1); } /* the lists' pointer asks how it moves */
 static u32 strap_steps;                      /* the notice's: shown in 2 and 3, left in 4 once its count is past 20 */
+static u32 windows;                          /* of the save's check: only what went wrong is shown */
+STUB void save_msg_window_draw(s32 id, s32 flag) { (void)id; (void)flag; windows += 100; }
+STUB void subTransSet__FUllPUl(u32 fn, s32 n, u32 *args) { (void)n; (void)args; windows += fn == 0x8005A648 ? 10 : 1; }
+static volatile u32 answers;
+static s32 save_di;
+static u32 save_words[16] __attribute__((aligned(32)));
+static void answer(u32 a, u32 b) { (void)a; (void)b; answers++; }
 STUB void strap_task(u8 *task)
 {
+    if (task[8] == 5) {                      /* parts 0, 1, 3 at its last step, 4 and 5: two requests each; and 2, an error, the last */
+        static u32 asked;
+        save_msg_window_draw(0, 0);
+        subTransSet__FUllPUl(0x8005A648, 1, 0);
+        if (task[9] == 2) subTransSet__FUllPUl(0x80001234, 1, 0);
+        if (task[9] == 3 && *(short *)(task + 12) > 0) { --*(short *)(task + 12); return; }
+        if (task[9] == 2) return;
+        if (asked == answers) { asked++; if (!save_di) save_di = IOS_Open("/dev/di", 0); IOS_IoctlAsync(save_di, 0x88, save_words, 32, save_words + 8, 32, answer, 0); return; }
+        if (answers % 2) return;
+        task[9] = task[9] == 1 ? 3 : task[9] == 5 ? 2 : (u8)(task[9] + 1);
+        if (task[9] == 3) { task[10] = 10; *(short *)(task + 12) = 30000; }
+        return;
+    }
     strap_steps = strap_steps * 10 + task[8];
     if (task[8] == 4 ? ++*(short *)(task + 12) > 20 : task[8] < 5) task[8]++;
 }
@@ -191,6 +211,9 @@ static u32 faces_drawn;                     /* a changed face is drawn once, and
 STUB void face_draw(void) { volatile u8 *f = (volatile u8 *)0x806694E8; if (*f == 1 && f[0x13] && f[0x4B0]) { faces_drawn++; f[0x4B0] = 0; } }
 STUB void face_tex_load(u8 sex, u32 face, u8 mode) { (void)sex; (void)face; (void)mode; *(volatile u8 *)0x806694E8 = 1; }
 STUB void yure_step(void *owner, u8 player, s32 i, s32 kind) { (void)kind; u8 *r = (u8 *)owner + (player ? 0x674 : 0x590) + i * 0x90; r[3] = 1; *(volatile u32 *)(r + 0x3C) += 0x10; }
+STUB u8 ck_option_cfg__FUc(u8 i) { return options[i]; }
+STUB u8 ck_arena_cfg(u8 player, u8 i) { (void)player; return options[i]; }
+STUB float sqrtf(float x) { static volatile float none; return x * none; } /* the host's is another */
 STUB u32 option_cfg_eq_ck(u8 player, u8 i, u8 v) { (void)player; return get_option_cfg__FUc(i) == v ? 1 : 0; }
 
 static void picture(void) /* the left half red, the right half green, by indexed 16-bit positions */
@@ -325,14 +348,21 @@ void guest_main(void)
     say_num("size ", made);
     say_num("greys ", greys);
     say_num("wide ", SCGetAspectRatio());
-    say_num("buttons ", get_option_cfg__FUc(7) * 10u + option_cfg_eq_ck(0, 7, 0)); /* the Classic's shown, and it rumbles */
+    say_num("buttons ", get_option_cfg__FUc(7) * 10u + option_cfg_eq_ck(0, 7, 0)); /* the Classic's style 1, and it rumbles */
     say_num("arena ", get_arena_cfg__FUcUc(0, 7) * 100u + glares);
-    options[7] = 1;
-    say_num("buttons ", get_option_cfg__FUc(7) * 10u + option_cfg_eq_ck(0, 7, 0) + get_option_cfg__FUc(6));
+    say_num("style ", ck_option_cfg__FUc(7) * 1000u + ck_arena_cfg(0, 7) * 100u + option_cfg_eq_ck(0, 7, 1) * 10u + option_cfg_eq_ck(0, 7, 2));
+    options[7] = 2;
+    say_num("buttons ", get_option_cfg__FUc(7) * 10u + option_cfg_eq_ck(0, 7, 0) + get_option_cfg__FUc(6) + option_cfg_eq_ck(0, 7, 1));
+    say_num("root ", (u32)(sqrtf(2.25f) * 1000 + sqrtf(1e10f)));
     say_num("pointer ", ainpc_page_dpd_ready_ck() * 10u + get_option_cfg__FUc(4));
     static u8 task[32] __attribute__((aligned(4)));
     while (task[8] < 5) strap_task(task);
     say_num("strap ", strap_steps);
+    strap_task(task);                        /* the whole of the save's check, in one picture */
+    say_num("save ", task[9] * 10000u + windows);
+    strap_task(task);
+    say_num("save ", task[9] * 10000u + windows);
+    IOS_Close(save_di);
     volatile u8 *face = (volatile u8 *)0x806694E8;
     for (u32 i = 0; i < 0x4D0; i++) face[i] = 0;
     face[0] = face[0x13] = face[0x4B0] = 1;
