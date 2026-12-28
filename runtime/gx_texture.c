@@ -125,6 +125,9 @@ static uint32_t total(const GxTexture *t)
     return n;
 }
 
+/* A draw with it may still be held, waiting for more */
+static void drop(GpuTexture *t) { gx_send(); gpu_texture_free(t); }
+
 static void evict(void) /* what no recent frame used */
 {
     for (uint32_t age = 120; held > budget && age >= 4; age /= 2)
@@ -134,7 +137,7 @@ static void evict(void) /* what no recent frame used */
                 if (frame - e->used < age) { p = &e->next; continue; }
                 *p = e->next;
                 held -= e->bytes;
-                gpu_texture_free(e->texture);
+                drop(e->texture);
                 free(e);
             }
 }
@@ -175,7 +178,7 @@ int gx_texture(const GxTexture *t, GxTextureUse *use)
         e->checked = epoch;
         e->next_look = e->same < 8 ? frame : frame + (e->same < 60 ? 1 : 4);
         if (h != e->hash || !e->texture) {
-            if (e->texture) { gpu_texture_free(e->texture); held -= e->bytes; }
+            if (e->texture) { drop(e->texture); held -= e->bytes; }
             e->hash = h;
             e->bytes = 0;
             e->texture = NULL;
@@ -269,7 +272,7 @@ GpuTexture *gx_texture_copy_target(uint32_t addr, uint32_t rows)
         if (copies[i].used < copies[at].used) at = i;
     }
     rows = (rows + 31) & ~31u;
-    if (copies[at].texture && copies[at].rows != rows) { gpu_texture_free(copies[at].texture); copies[at].texture = NULL; }
+    if (copies[at].texture && copies[at].rows != rows) { drop(copies[at].texture); copies[at].texture = NULL; }
     if (!copies[at].texture) copies[at].texture = gpu_copy_texture(rows);
     copies[at].rows = rows;
     copies[at].addr = addr;
@@ -301,7 +304,7 @@ static void again(void)
     for (uint32_t i = 0; i < SLOTS; i++)
         for (Entry *e; (e = table[i]);) {
             table[i] = e->next;
-            if (e->texture) gpu_texture_free(e->texture);
+            if (e->texture) drop(e->texture);
             free(e);
         }
     held = 0;

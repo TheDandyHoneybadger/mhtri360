@@ -601,7 +601,7 @@ def make_disc(d: Path, rng: random.Random) -> int:
 
 def test_system(d: Path, rng: random.Random) -> None:
     make_dol(d, "-O2", "os_guest.c")
-    gen, src = d / "os", [ROOT / "runtime" / f"{n}.c" for n in ("rt_os", "rt_trap", "rt_ios", "rt_pad", "game", "main")]
+    gen, src = d / "os", [ROOT / "runtime" / f"{n}.c" for n in ("rt_os", "rt_trap", "rt_ios", "rt_pad", "game", "g3d", "main")]
     run(sys.executable, ROOT / "recomp/recomp.py", "--dol", d / "guest.dol", "--symbols", d / "symbols.txt", "--out", gen,
         "--replace", ROOT / "config/replace.txt", "--allow-missing")
     for host, (cc, emu) in HOSTS.items():
@@ -708,6 +708,9 @@ def test_sound(d: Path) -> None:
             run(*cc, "-std=gnu17", "-ffp-contract=off", *WARN, "-O3", *flags, "-Wno-psabi", "-o", exe, ROOT / "tests/reverb_test.c",
                 ROOT / "runtime/ax_reverb.c", ROOT / "runtime/rt_math.c", "-lm")
             print(f"reverbs and matrices ({host}{', vectors' if flags else ''}):", run(*emu, exe).strip())
+            exe = d / f"g3d_{host}{len(flags)}"
+            run(*cc, "-std=gnu17", "-ffp-contract=off", *WARN, *flags, "-Wno-psabi", "-o", exe, ROOT / "tests/g3d_test.c", ROOT / "runtime/g3d.c", "-lm")
+            print(f"models ({host}{', vectors' if flags else ''}):", run(*emu, exe).strip() + ",", run(*emu, exe, "1").strip())
 
 
 def make_movie_frame(rng: random.Random, w: int, h: int, restart: int) -> tuple[bytes, list[bytes]]:

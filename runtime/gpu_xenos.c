@@ -80,6 +80,41 @@ volatile uint32_t *dev_memory(uint32_t bytes) { return xsdk_gpu_alloc(bytes); }
 uint32_t dev_fence(void) { return mark(); }
 void dev_wait(uint32_t f) { while (xsdk_gpu_wait(f, 1000) < 0) rt_log("[gpu] the GPU is a second behind\n"); }
 
+/* ---- the GPU's own time ----
+ * It writes its clock as it begins a picture and once it has drawn all of it; the CPU notes the same clock as it gives
+ * the last command. An emulator's clock may stand still: then nothing is counted. */
+enum { TIMED = 8, APART = 8 }; /* words */
+static volatile uint32_t *clocks;
+static struct { uint64_t given; uint32_t fence; int begun; } timing[TIMED];
+static uint32_t timing_at;
+static void time_begin(void)
+{
+    if (!clocks || timing[timing_at % TIMED].begun) return;
+    timing[timing_at % TIMED].begun = 1;
+    xsdk_gpu_write_clock(xsdk_gpu_address(clocks + 2 * APART * (timing_at % TIMED)), false);
+}
+static void time_end(void)
+{
+    if (!clocks || !timing[timing_at % TIMED].begun) return;
+    xsdk_gpu_write_clock(xsdk_gpu_address(clocks + 2 * APART * (timing_at % TIMED) + APART), true);
+    timing[timing_at % TIMED].given = xsdk_gpu_clock();
+}
+static void time_fence(uint32_t f) /* after the picture; the oldest, which is long done, is read */
+{
+    if (!clocks) return;
+    timing[timing_at++ % TIMED].fence = f;
+    uint32_t i = timing_at % TIMED;
+    if (timing[i].begun && xsdk_gpu_fence_done(timing[i].fence)) {
+        uint64_t from = xsdk_gpu_clock_value(clocks + 2 * APART * i), to = xsdk_gpu_clock_value(clocks + 2 * APART * i + APART), given = timing[i].given;
+        if (to > from && to - from < 500000000u) {
+            gpu_spent.gpu += (uint32_t)((to - from) / 499);
+            gpu_spent.late += to > given ? (uint32_t)((to - given) / 499) : 0;
+            gpu_spent.timed++;
+        }
+    }
+    timing[i].begun = 0;
+}
+
 int dev_init(void)
 {
     uint32_t w = 0, h = 0;
@@ -96,6 +131,8 @@ int dev_init(void)
     while (!(pool = xsdk_gpu_alloc(pool_pages * 4096u)) && pool_pages > 4096) pool_pages -= 2048; /* it has to be in one piece */
     if (!pool) { rt_log("[gpu] no memory for textures\n"); return 0; }
     xsdk_gpu_set_resolve_clears(false, false);
+    clocks = xsdk_gpu_alloc(2 * APART * TIMED * 4); /* not cached: a word at a time, not by memset */
+    for (int i = 0; clocks && i < 2 * APART * TIMED; i++) clocks[i] = 0;
     rt_log("[gpu] Xenos, %ux%u, %u MB for textures\n", (unsigned)w, (unsigned)h, (unsigned)(pool_pages / 256));
     return 1;
 }
@@ -238,6 +275,7 @@ void dev_draw(const GpuDraw *d)
     static const uint32_t primitives[] = {XSDK_PRIMITIVE_TRIANGLE_LIST, XSDK_PRIMITIVE_LINE_LIST, XSDK_PRIMITIVE_POINT_LIST};
     int all = fresh;
     if (!d->program->stride) return;
+    time_begin();
     if (all) {
         xsdk_gpu_set_target_at(GPU_WIDTH, GPU_ROWS, 0, xsdk_gpu_target_tiles(GPU_WIDTH, GPU_ROWS));
         memset(slots, 0, sizeof slots);
@@ -248,7 +286,8 @@ void dev_draw(const GpuDraw *d)
         for (int k = 0; k < 2; k++)
             for (uint32_t i = 0; i < d->program->literal_count[k]; i++) constants(k, d->program->literal_regs[k][i], (const float (*)[4])&d->program->literals[k][i], 1);
     }
-    constants(0, 0, (const float (*)[4])d->vs_const, d->vs_count);
+    const float (*v)[4] = (const float (*)[4])d->vs_const;
+    for (uint32_t i = 0; i < d->run_count; v += d->runs[i++].n) constants(0, d->runs[i].at, v, d->runs[i].n);
     constants(1, 0, (const float (*)[4])d->ps_const, d->ps_count);
     if (all || d->z_test != old.z_test || d->z_write != old.z_write || d->z_func != old.z_func) {
         XsdkDepthStencilState s;
@@ -303,9 +342,9 @@ void dev_draw(const GpuDraw *d)
         slots[slot].serial = t->serial;
         slots[slot].key = key;
     }
-    uint32_t v = xsdk_gpu_address(d->vertices), i = xsdk_gpu_address(d->indices);
-    xsdk_gpu_invalidate(v, i + ((d->index_count * 2 + 3) & ~3u) - v);
-    xsdk_gpu_set_vertices(0, v, d->vertex_bytes);
+    uint32_t at = xsdk_gpu_address(d->vertices), i = xsdk_gpu_address(d->indices);
+    xsdk_gpu_invalidate(at, i + ((d->index_count * 2 + 3) & ~3u) - at);
+    xsdk_gpu_set_vertices(0, at, d->vertex_bytes);
     xsdk_gpu_draw_indexed(primitives[d->primitive], i, d->index_count, false);
     old = *d;
 }
@@ -330,6 +369,7 @@ void dev_present(uint32_t clear_argb, float clear_depth, int clear_color, int cl
     xsdk_gpu_set_depth_clear(clear_depth, 0);
     xsdk_gpu_set_resolve_clears(clear_color, clear_z);
     xsdk_gpu_resolve(address, GPU_WIDTH, GPU_HEIGHT, clear_argb);
+    time_end();
     if (fronts[0]) {
         GpuSurface shown;
         (void)xsdk_gpu_swap(fronts[n], GPU_WIDTH, GPU_HEIGHT, &shown);
@@ -341,12 +381,13 @@ void dev_present(uint32_t clear_argb, float clear_depth, int clear_color, int cl
     static uint32_t drawn;
     XsdkGpuStats stats;
     xsdk_gpu_stats(&stats);
+    gpu_spent.words = (uint32_t)stats.dwords;
     if (stats.system_draws != drawn) {
         if (!drawn) rt_log("[gpu] the console draws over the picture\n");
         drawn = stats.system_draws;
         memset(shadow_set, 0, sizeof shadow_set);
     }
-    mark();
+    time_fence(mark());
     release_done(0);
     fresh = 1;
 }

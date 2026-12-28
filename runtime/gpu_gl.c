@@ -127,7 +127,8 @@ void dev_draw(const GpuDraw *d)
     uint32_t bytes = (uint32_t)((const char *)d->indices - (const char *)d->vertices);
     if (!d->program->stride) return;
     glUseProgram(d->program->id);
-    glNamedBufferSubData(blocks[0], 0, d->vs_count * 16, d->vs_const);
+    for (uint32_t i = 0, at = 0; i < d->run_count; at += d->runs[i++].n * 4u)
+        glNamedBufferSubData(blocks[0], d->runs[i].at * 16, d->runs[i].n * 16, d->vs_const + at);
     glNamedBufferSubData(blocks[1], 0, d->ps_count * 16, d->ps_const);
     glNamedBufferData(buffer, bytes + d->index_count * 2, d->vertices, GL_STREAM_DRAW);
     glVertexArrayVertexBuffer(d->program->vao, 0, buffer, 0, (GLsizei)d->program->stride);

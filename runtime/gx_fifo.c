@@ -90,7 +90,10 @@ static uint32_t cp[256], bp[256], bp_mask = 0xFFFFFF;
 static uint32_t xf[0x1100];                  /* memory to 0x6FF, registers from 0x1000 */
 static int32_t tev_reg[4][4], tev_konst[4][4];
 static uint8_t tmem[1 << 19];                /* palettes only */
-static struct { uint32_t frames, draws, batches, vertices, copies, programs, refused_textures, broken; } count, before;
+/* Why a draw can't go with the one before it */
+enum { CUT_PASS, CUT_PROGRAM, CUT_TEXTURE, CUT_STATE, CUT_COLORS, CUT_MATRICES, CUT_FULL, CUTS };
+static struct { uint32_t frames, draws, parts, batches, vertices, copies, programs, refused_textures, broken, cut[CUTS]; } count, before;
+static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000; }
 static uint64_t frame_start;
 static uint64_t rested;                      /* us without work */
 
@@ -101,54 +104,83 @@ static int32_t s11(uint32_t v) { return (int32_t)(v << 21) >> 21; }
 /* What a draw needs is worked out again only when a register it comes from has changed */
 enum { D_PIXEL = 1, D_VERTEX = 2, D_TEXTURE = 4, D_CONST_VS = 8, D_CONST_PS = 16, D_STATE = 32, D_ROWS = 64, D_FORMAT = 128, D_LIGHTS = 256, D_ALL = 511 };
 static uint32_t dirty = D_ALL;
-static void flush(void);
-static void changed(uint32_t what) { flush(); dirty |= what; }
+static void hold(void), flush(void);
+static void changed(uint32_t what) { hold(); dirty |= what; }
 
 /* ---- vertices ---- */
 typedef struct { uint8_t mode, format, count, shift; } Attr; /* mode: 0 none, 1 in the stream, 2 and 3 an 8 or 16-bit index */
-static struct {
+typedef uint8_t VecB __attribute__((vector_size(16)));
+typedef int32_t VecI __attribute__((vector_size(16)));
+typedef uint32_t VecU __attribute__((vector_size(16)));
+typedef float VecF __attribute__((vector_size(16)));
+/* Each attribute but the matrices' numbers is a step. Numbers are turned into floats four at a time: their bytes are
+ * put in the lanes, at the top to be shifted down, and what isn't there is made 0. A scenery is made of
+ * tens of thousands of vertices a picture, and on the console a number that goes from integer to float by itself waits
+ * for the memory in between. */
+enum { FLOATS, SIGNED, UNSIGNED, COLORS };
+typedef struct {
+    VecB lanes;
+    VecI shift, there;                       /* there: all ones in the lanes that the attribute has */
+    VecF scale;
+    uint8_t kind, mode, words, format;       /* mode: bytes of the index, 0 in the stream; words: written */
+    uint32_t in_stream, bytes;
+} Step;
+/* The formats met so far: a game uses few, and goes back and forth between them. What the GPU is given depends on the
+ * attributes alone, so that draws of several formats can still be one. */
+enum { FORMATS = 256 };
+typedef struct {
+    Step steps[12];
+    uint32_t key[5];                         /* the registers it comes from */
     uint32_t attributes, size, stride;       /* bytes in the stream, words out */
-    int matrices, normals3;
+    uint32_t matrix_mask;
+    int matrices, normals3, step_count, array_of[12];
     Attr position, normal, color[2], coord[8];
-} fmt;
-static int fmt_vat = -1;
-static uint32_t matrix_mask, frame_draws;
+} Format;
+static Format formats[FORMATS], *fmt = formats;
+static uint32_t format_count;
+static int fmt_vat = -1, sources_old = 1;
+static uint32_t frame_draws;
 
 static uint32_t component(uint32_t f) { return f < 2 ? 1 : f < 4 ? 2 : 4; }
 static uint32_t color_bytes(uint32_t f) { static const uint8_t n[8] = {2, 3, 4, 2, 3, 4, 4, 4}; return n[f]; }
 
 static void plan(void);
+static void finish_jobs(void);
 static void vertex_format(int vat)
 {
     uint32_t lo = cp[0x50], hi = cp[0x60], a = cp[0x70 + vat], b = cp[0x80 + vat], c = cp[0x90 + vat], n = 0;
-    memset(&fmt, 0, sizeof fmt);
-    matrix_mask = lo & 0x1FF;
-    fmt.matrices = __builtin_popcount(matrix_mask);
-    n = (uint32_t)fmt.matrices;
-    fmt.position = (Attr){lo >> 9 & 3, a >> 1 & 7, a & 1 ? 3 : 2, a >> 4 & 31};
-    fmt.normal = (Attr){lo >> 11 & 3, a >> 10 & 7, a >> 9 & 1 ? 9 : 3, 0};
-    fmt.normals3 = a >> 31 && a >> 9 & 1;
-    fmt.color[0] = (Attr){lo >> 13 & 3, a >> 14 & 7, 1, 0};
-    fmt.color[1] = (Attr){lo >> 15 & 3, a >> 18 & 7, 1, 0};
+    const uint32_t key[5] = {lo, hi, a, b, c};
+    fmt_vat = vat;
+    sources_old = 1;
+    for (uint32_t i = 0; i < format_count; i++) if (!memcmp(formats[i].key, key, sizeof key)) { fmt = &formats[i]; return; }
+    if (format_count == FORMATS) { flush(); finish_jobs(); format_count = 0; } /* those before are not to be used any more */
+    fmt = &formats[format_count++];
+    memset(fmt, 0, sizeof *fmt);
+    memcpy(fmt->key, key, sizeof key);
+    fmt->matrix_mask = lo & 0x1FF;
+    fmt->matrices = __builtin_popcount(fmt->matrix_mask);
+    n = (uint32_t)fmt->matrices;
+    fmt->position = (Attr){lo >> 9 & 3, a >> 1 & 7, a & 1 ? 3 : 2, a >> 4 & 31};
+    fmt->normal = (Attr){lo >> 11 & 3, a >> 10 & 7, a >> 9 & 1 ? 9 : 3, 0};
+    fmt->normals3 = a >> 31 && a >> 9 & 1;
+    fmt->color[0] = (Attr){lo >> 13 & 3, a >> 14 & 7, 1, 0};
+    fmt->color[1] = (Attr){lo >> 15 & 3, a >> 18 & 7, 1, 0};
     const uint32_t bits[8] = {a >> 21, b, b >> 9, b >> 18, (b >> 27 & 15) | (c & 31) << 4, c >> 5, c >> 14, c >> 23};
-    for (int i = 0; i < 8; i++) fmt.coord[i] = (Attr){hi >> 2 * i & 3, bits[i] >> 1 & 7, bits[i] & 1 ? 2 : 1, bits[i] >> 4 & 31};
+    for (int i = 0; i < 8; i++) fmt->coord[i] = (Attr){hi >> 2 * i & 3, bits[i] >> 1 & 7, bits[i] & 1 ? 2 : 1, bits[i] >> 4 & 31};
 #define SIZE(at, direct) (at.mode == 0 ? 0u : at.mode == 1 ? (direct) : at.mode - 1u)
-    n += SIZE(fmt.position, fmt.position.count * component(fmt.position.format));
-    n += SIZE(fmt.normal, fmt.normal.count * component(fmt.normal.format)) * (fmt.normal.mode > 1 && fmt.normals3 ? 3 : 1);
-    for (int i = 0; i < 2; i++) n += SIZE(fmt.color[i], color_bytes(fmt.color[i].format));
-    for (int i = 0; i < 8; i++) n += SIZE(fmt.coord[i], fmt.coord[i].count * component(fmt.coord[i].format));
-    fmt.size = n;
-    fmt.attributes = (fmt.normal.mode ? HAS_NORMAL : 0) | (fmt.color[0].mode ? HAS_COLOR0 : 0) | (fmt.color[1].mode ? HAS_COLOR1 : 0);
-    for (int i = 0; i < 8; i++) if (fmt.coord[i].mode) fmt.attributes |= (uint32_t)HAS_COORD0 << i;
-    if (matrix_mask) {
-        fmt.attributes |= HAS_INDEX0;        /* the position's is always there once any is */
-        if (matrix_mask & 0xF0) fmt.attributes |= HAS_INDEX1;
-        if (matrix_mask & 0x100) fmt.attributes |= HAS_INDEX2;
-    }
+    n += SIZE(fmt->position, fmt->position.count * component(fmt->position.format));
+    n += SIZE(fmt->normal, fmt->normal.count * component(fmt->normal.format)) * (fmt->normal.mode > 1 && fmt->normals3 ? 3 : 1);
+    for (int i = 0; i < 2; i++) n += SIZE(fmt->color[i], color_bytes(fmt->color[i].format));
+    for (int i = 0; i < 8; i++) n += SIZE(fmt->coord[i], fmt->coord[i].count * component(fmt->coord[i].format));
+    fmt->size = n;
+    fmt->attributes = (fmt->normal.mode ? HAS_NORMAL : 0) | (fmt->color[0].mode ? HAS_COLOR0 : 0) | (fmt->color[1].mode ? HAS_COLOR1 : 0);
+    for (int i = 0; i < 8; i++) if (fmt->coord[i].mode) fmt->attributes |= (uint32_t)HAS_COORD0 << i;
+    fmt->attributes |= HAS_INDEX0;           /* without one in the stream, the vertex's matrix is numbered here: see hold */
+    if (fmt->matrix_mask & 0xF0) fmt->attributes |= HAS_INDEX1;
+    if (fmt->matrix_mask & 0x100) fmt->attributes |= HAS_INDEX2;
     GpuAttr attrs[15];
     uint32_t count_;
-    fmt.stride = gx_vertex_layout(fmt.attributes, attrs, &count_);
-    fmt_vat = vat;
+    fmt->stride = gx_vertex_layout(fmt->attributes, attrs, &count_);
     plan();
 }
 
@@ -167,29 +199,12 @@ static uint32_t color_word(const uint8_t *p, uint32_t f) /* red in the low byte 
     return a << 24 | b_ << 16 | g << 8 | r;
 }
 
-/* ---- batches: draws with nothing changed between them go to the GPU as one ---- */
+/* ---- batches: draws that the GPU can do as one go to it as one ---- */
 enum { MAX_VERTICES = 60000, MAX_INDICES = 65535, MAX_WORDS = 800000 }; /* 21845 of the biggest vertices fit */
-static struct { uint32_t vertices, indices, words, pieces; int primitive; } batch;
+typedef struct { uint32_t vertices, indices, words, pieces; int primitive; } Batch;
+static Batch batch;                          /* the draws since a register last changed */
 
-/* Each attribute but the matrices' numbers is a step. Numbers are turned into floats four at a time: their bytes are
- * put in the lanes, at the top to be shifted down, and what isn't there is made 0. A scenery is made of
- * tens of thousands of vertices a picture, and on the console a number that goes from integer to float by itself waits
- * for the memory in between. */
-typedef uint8_t VecB __attribute__((vector_size(16)));
-typedef int32_t VecI __attribute__((vector_size(16)));
-typedef uint32_t VecU __attribute__((vector_size(16)));
-typedef float VecF __attribute__((vector_size(16)));
-enum { FLOATS, SIGNED, UNSIGNED, COLORS };
-typedef struct {
-    VecB lanes;
-    VecI shift, there;                       /* there: all ones in the lanes that the attribute has */
-    VecF scale;
-    uint8_t kind, mode, words, format;       /* mode: bytes of the index, 0 in the stream; words: written */
-    uint32_t in_stream, bytes;
-} Step;
 typedef struct { const uint8_t *base; uint32_t step, last; } Source; /* a step's array: from an element to the next, the last inside the memory */
-static Step steps[12];
-static int step_count, array_of[12], sources_old = 1;
 
 static VecB gather(const uint8_t *p, const VecB *lanes) /* the bytes from p that lanes numbers */
 {
@@ -230,16 +245,16 @@ static void add_step(const Attr *a, int array, uint32_t count, int normal, int c
 {
     if (!a->mode) return;
     uint32_t c = color ? 1 : component(a->format), shift = 0;
-    Step *t = &steps[step_count];
+    Step *t = &fmt->steps[fmt->step_count];
     memset(t, 0, sizeof *t);
-    array_of[step_count++] = array;
+    fmt->array_of[fmt->step_count++] = array;
     t->kind = color ? COLORS : a->format >= 4 ? FLOATS : a->format & 1 ? SIGNED : UNSIGNED;
     t->mode = a->mode - 1;
     t->format = a->format;
     t->bytes = color ? color_bytes(a->format) : count * c;
     t->words = color ? 1 : normal || array == 0 ? 3 : 2;
     t->in_stream = a->mode == 1 ? t->bytes * 1u : (uint32_t)(a->mode - 1);
-    if (normal && fmt.normals3 && a->mode > 1) t->in_stream *= 3; /* one index each for the normal and its two companions */
+    if (normal && fmt->normals3 && a->mode > 1) t->in_stream *= 3; /* one index each for the normal and its two companions */
     if (color) return;
     if (a->format < 4) shift = 32 - 8 * c;
     for (uint32_t i = 0; i < count && i < 3; i++) {
@@ -257,25 +272,21 @@ static void add_step(const Attr *a, int array, uint32_t count, int normal, int c
 
 static void plan(void) /* the steps of the current format */
 {
-    step_count = 0;
-    sources_old = 1;
-    add_step(&fmt.position, 0, fmt.position.count, 0, 0);
-    add_step(&fmt.normal, 1, fmt.normal.count, 1, 0);
-    for (int i = 0; i < 2; i++) add_step(&fmt.color[i], 2 + i, 0, 0, 1);
-    for (int i = 0; i < 8; i++) add_step(&fmt.coord[i], 4 + i, fmt.coord[i].count, 0, 0);
+    add_step(&fmt->position, 0, fmt->position.count, 0, 0);
+    add_step(&fmt->normal, 1, fmt->normal.count, 1, 0);
+    for (int i = 0; i < 2; i++) add_step(&fmt->color[i], 2 + i, 0, 0, 1);
+    for (int i = 0; i < 8; i++) add_step(&fmt->coord[i], 4 + i, fmt->coord[i].count, 0, 0);
 }
 
 /* The vertices themselves are left to whichever thread is free: a job is a batch, and its pieces are the draws. What a
  * job points to in the game's memory stays as it is until the renderer says that it finished, which waits for them. */
 enum { JOBS = 1024, PIECES = 40000, SOURCES = 4096, INLINE = 2 << 20, CHUNK = 4096 };
-typedef struct { const uint8_t *p; uint32_t n; uint16_t source; uint8_t kind; } Piece;
+typedef struct { const uint8_t *p; uint16_t n, source; uint8_t kind, format, row; } Piece; /* row: its matrix's, unless its vertices have theirs */
 typedef struct {
     volatile uint32_t done;                  /* 1 + the number of the last job here that ended */
-    uint32_t matrix_mask, attributes, matrix, stride, size, words, indices, pieces;
+    uint32_t stride, words, indices, pieces;
     const Piece *piece;
     volatile uint32_t *out;
-    int step_count;
-    Step steps[12];
 } Job;
 static Job *jobs;
 static Piece *pieces;
@@ -292,41 +303,30 @@ static void add_sources(void) /* where the steps' arrays are now */
 {
     static const uint8_t none[48];
     Source *at = sources[sources_used++];
-    for (int i = 0; i < step_count; i++) {
-        const Step *t = &steps[i];
+    for (int i = 0; i < fmt->step_count; i++) {
+        const Step *t = &fmt->steps[i];
         if (!t->mode) continue;
-        uint32_t addr = 0x80000000u | cp[0xA0 + array_of[i]], top = addr & 0x10000000u ? 0x04000000u : 0x01800000u, off = addr & 0x0FFFFFFFu;
-        at[i].step = cp[0xB0 + array_of[i]] & 0xFF;
+        uint32_t addr = 0x80000000u | cp[0xA0 + fmt->array_of[i]], top = addr & 0x10000000u ? 0x04000000u : 0x01800000u, off = addr & 0x0FFFFFFFu;
+        at[i].step = cp[0xB0 + fmt->array_of[i]] & 0xFF;
         if (!rt_range(addr, t->bytes)) { at[i] = (Source){none, 0, ~0u}; continue; }
         at[i].base = rt_ptr(addr);
         at[i].last = at[i].step ? (top - t->bytes - off) / at[i].step : ~0u;
     }
     sources_old = 0;
 }
-static void describe(Job *j) /* the current format */
-{
-    j->matrix_mask = matrix_mask;
-    j->attributes = fmt.attributes;
-    j->matrix = cp[0x30] & 63;
-    j->stride = fmt.stride;
-    j->size = fmt.size;
-    j->step_count = step_count;
-    memcpy(j->steps, steps, (uint32_t)step_count * sizeof *steps);
-}
-
-static uint32_t *vertices(const Job *j, const Source *from, const uint8_t *p, uint32_t n, uint32_t *o)
+static uint32_t *vertices(const Format *f, uint32_t row, const Source *from, const uint8_t *p, uint32_t n, uint32_t *o)
 {
     static const uint8_t none[48];
-    const Step *end = j->steps + j->step_count;
-    uint32_t mask = j->matrix_mask;
+    const Step *end = f->steps + f->step_count;
+    uint32_t mask = f->matrix_mask;
     while (n--) {
-        uint32_t m[3] = {j->matrix, 0, 0};
+        uint32_t m[3] = {row, 0, 0};
         if (mask) for (int i = 0; i < 9; i++) if (mask >> i & 1) {
             uint32_t v = *p++ & 63u;
             if (i) m[i / 4] |= v << 8 * (i & 3); else m[0] = v;
         }
         const Source *a = from;
-        for (const Step *t = j->steps; t < end; t++, a++) {
+        for (const Step *t = f->steps; t < end; t++, a++) {
             const uint8_t *e = p;
             if (t->mode) {
                 uint32_t i = t->mode == 1 ? p[0] : (uint32_t)p[0] << 8 | p[1];
@@ -337,7 +337,7 @@ static uint32_t *vertices(const Job *j, const Source *from, const uint8_t *p, ui
             store_words(o, number4(t, (VecI)gather(e, &t->lanes) & t->there), t->words);
             o += t->words;
         }
-        for (int i = 0; i < 3; i++) if (j->attributes & (uint32_t)HAS_INDEX0 << i) *o++ = m[i];
+        for (int i = 0; i < 3; i++) if (f->attributes & (uint32_t)HAS_INDEX0 << i) *o++ = m[i];
     }
     return o;
 }
@@ -392,13 +392,14 @@ static void work(const Job *j, Scratch *s)
     uint16_t *index = s->indices;
     for (uint32_t i = 0; i < j->pieces; i++) {
         const Piece *q = &j->piece[i];
+        const Format *f = &formats[q->format];
         const uint8_t *p = q->p;
         for (uint32_t left = q->n; left;) {
             if (at + j->stride > CHUNK) at = pour(s, at, &to, 0);
             uint32_t n = (CHUNK - at) / j->stride;
             if (n > left) n = left;
-            at = (uint32_t)(vertices(j, sources[q->source], p, n, buffer + at) - buffer);
-            p += n * j->size;
+            at = (uint32_t)(vertices(f, q->row, sources[q->source], p, n, buffer + at) - buffer);
+            p += n * f->size;
             left -= n;
         }
         index = indices(index, q->kind, first, q->n);
@@ -415,13 +416,18 @@ static void work(const Job *j, Scratch *s)
     pour(s, at, &to, 1);
     __sync_synchronize();                    /* before anyone hears that it is done; see gpu_queue.c */
 }
+static volatile uint32_t worked;              /* us of the threads for vertices */
+static uint32_t helped;                      /* and of the renderer doing the same */
 static int work_on_one(Scratch *s)
 {
     uint32_t n = LOAD(next_job);
     do if (n == LOAD(posted)) return 0;
     while (!__atomic_compare_exchange_n(&next_job, &n, n + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
     Job *j = &jobs[n % JOBS];
+    uint32_t from = (uint32_t)now_us();
     work(j, s);
+    from = (uint32_t)now_us() - from;
+    if (s == own) helped += from; else __atomic_fetch_add(&worked, from, __ATOMIC_RELAXED);
     STORE(j->done, n + 1);
     __atomic_fetch_add(&ended, 1, __ATOMIC_ACQ_REL);
     return 1;
@@ -474,15 +480,15 @@ static int title_button(uint32_t kind, const uint8_t *p, uint32_t n)
     uint32_t image = map_reg(0, 8);
     static int told, found;
     if (n != 4 || kind > 4 || (image & 0xFFFFFF) != (5 << 20 | 255 << 10 | 767) || !(xf[0x1026] & 1)) return 0;
-    if (fmt.coord[0].mode != 1 || fmt.coord[0].format != 4 || fmt.coord[0].count != 2 || fmt.matrices || fmt.position.mode != 1 || fmt.normal.mode ||
-        (fmt.position.format != 3 && fmt.position.format != 4)) {
-        if (told < 12) { told++; rt_log("[title] vertices of another kind: %X %X %X\n", cp[0x50], cp[0x60], fmt.attributes); }
+    if (fmt->coord[0].mode != 1 || fmt->coord[0].format != 4 || fmt->coord[0].count != 2 || fmt->matrices || fmt->position.mode != 1 || fmt->normal.mode ||
+        (fmt->position.format != 3 && fmt->position.format != 4)) {
+        if (told < 12) { told++; rt_log("[title] vertices of another kind: %X %X %X\n", cp[0x50], cp[0x60], fmt->attributes); }
         return 0;
     }
-    uint32_t coord = fmt.position.count * (fmt.position.format == 4 ? 4 : 2);
-    for (int i = 0; i < 2; i++) coord += SIZE(fmt.color[i], color_bytes(fmt.color[i].format));
+    uint32_t coord = fmt->position.count * (fmt->position.format == 4 ? 4 : 2);
+    for (int i = 0; i < 2; i++) coord += SIZE(fmt->color[i], color_bytes(fmt->color[i].format));
     float lo[2] = {1e9f, 1e9f}, hi[2] = {-1e9f, -1e9f};
-    for (uint32_t i = 0; i < n; i++, p += fmt.size)
+    for (uint32_t i = 0; i < n; i++, p += fmt->size)
         for (uint32_t k = 0; k < 2; k++) {
             float at = rt_f32(be(p + coord + 4 * k, 4));
             if (at < lo[k]) lo[k] = at;
@@ -506,7 +512,7 @@ static void draw(uint32_t kind, const uint8_t *p, uint32_t n, int stays) /* whet
 {
     static uint32_t warned;
     int primitive = kind >= 7 ? 2 : kind >= 5 ? 1 : 0;
-    if (!fmt.position.mode || !n) return;
+    if (!fmt->position.mode || !n) return;
     if ((bp[0] >> 14 & 3) == 3 && !primitive) return;       /* both faces culled */
     if (!bp[0x74] && title_button(kind, p, n)) {
         changed(D_TEXTURE);
@@ -518,8 +524,8 @@ static void draw(uint32_t kind, const uint8_t *p, uint32_t n, int stays) /* whet
     }
     count.draws++;
     if (n * 3 > MAX_INDICES || n > MAX_VERTICES) { if (!warned++) rt_log("[gx] a draw of %u vertices is too big\n", n); return; }
-    uint32_t bytes = n * fmt.size + 16, more = index_count(kind, n); /* a vertex's numbers are read 16 bytes at a time */
-    if (batch.words + n * fmt.stride > MAX_WORDS || batch.vertices + n > MAX_VERTICES || batch.indices + more > MAX_INDICES || primitive != batch.primitive) flush();
+    uint32_t bytes = n * fmt->size + 16, more = index_count(kind, n); /* a vertex's numbers are read 16 bytes at a time */
+    if (batch.words + n * fmt->stride > MAX_WORDS || batch.vertices + n > MAX_VERTICES || batch.indices + more > MAX_INDICES || primitive != batch.primitive) hold();
     if (pieces_used + batch.pieces == PIECES || sources_used == SOURCES || (!stays && copied_used + bytes > INLINE)) { flush(); finish_jobs(); }
     if (!stays && bytes <= INLINE) {
         memcpy(copied + copied_used, p, bytes - 16);
@@ -529,8 +535,8 @@ static void draw(uint32_t kind, const uint8_t *p, uint32_t n, int stays) /* whet
     }
     if (sources_old) add_sources();
     batch.primitive = primitive;
-    pieces[pieces_used + batch.pieces++] = (Piece){p, n, (uint16_t)(sources_used - 1), (uint8_t)kind};
-    batch.words += n * fmt.stride;
+    pieces[pieces_used + batch.pieces++] = (Piece){p, (uint16_t)n, (uint16_t)(sources_used - 1), (uint8_t)kind, (uint8_t)(fmt - formats), 0};
+    batch.words += n * fmt->stride;
     batch.indices += more;
     batch.vertices += n;
     if (!stays) { flush(); finish_jobs(); }  /* a huge one */
@@ -542,7 +548,7 @@ static GxVertexKey vk;
 static GpuDraw d;
 static float vsc[VC_COUNT][4], psc[PC_COUNT][4];
 static float scale_x = 2, scale_y = (float)GPU_HEIGHT / 456;
-static uint32_t used_maps;
+static uint32_t used_maps, used_regs;        /* the TEV's registers that are read as they were set, and from bit 4 its constants */
 typedef struct Program { struct Program *next; GxPixelKey pk; GxVertexKey vk; GpuProgram *program; } Program;
 static Program *programs[1024], *last_program;
 
@@ -565,7 +571,8 @@ static void pixel_key(void)
     pk.alpha_comp0 = ac >> 16 & 7;
     pk.alpha_comp1 = ac >> 19 & 7;
     pk.alpha_op = ac >> 22 & 3;
-    uint32_t used_ind = 0, need_divide = 0;
+    uint32_t used_ind = 0, need_divide = 0, written = 0; /* written: by a stage, colours and from bit 4 alphas */
+    used_regs = 0;
     for (int i = 0; i < pk.stages; i++) {
         uint32_t ref = bp[0x28 + i / 2] >> (i & 1 ? 12 : 0), sel = bp[0xF6 + i / 2] >> (i & 1 ? 14 : 4), env = bp[0xC0 + 2 * i], aenv = bp[0xC1 + 2 * i];
         uint32_t rs = aenv & 3, ts = aenv >> 2 & 3;
@@ -574,8 +581,19 @@ static void pixel_key(void)
 #define SWAP(t) (uint8_t)((bp[0xF6 + 2 * (t)] & 15) | (bp[0xF7 + 2 * (t)] & 15) << 4)
         pk.stage[i].ras_swap = SWAP(rs);
         pk.stage[i].tex_swap = SWAP(ts);
-        pk.stage[i].konst_color = sel & 31;
-        pk.stage[i].konst_alpha = sel >> 5 & 31;
+        for (uint32_t k = 0; k < 16; k += 4) {
+            uint32_t in = env >> k & 15, reg = in >> 1;
+            if (in < 8 && !(written >> (in & 1 ? reg + 4 : reg) & 1)) used_regs |= 1u << reg;
+            if (in == 14) pk.stage[i].konst_color = sel & 31;
+        }
+        for (uint32_t k = 4; k < 16; k += 3) {
+            uint32_t in = aenv >> k & 7;
+            if (in < 4 && !(written >> (in + 4) & 1)) used_regs |= 1u << in;
+            if (in == 6) pk.stage[i].konst_alpha = sel >> 5 & 31;
+        }
+        written |= 1u << (env >> 22 & 3) | 16u << (aenv >> 22 & 3);
+        if (pk.stage[i].konst_color >= 12) used_regs |= 16u << (pk.stage[i].konst_color & 3);
+        if (pk.stage[i].konst_alpha >= 16) used_regs |= 16u << (pk.stage[i].konst_alpha & 3);
         pk.stage[i].channel = ref >> 7 & 7;
         if (ref >> 6 & 1) {
             pk.stage[i].textured = 1;
@@ -598,23 +616,50 @@ static void pixel_key(void)
     if (!used_ind) pk.ind_stages = 0;
     for (int i = 0; i < 8; i++)
         if (need_divide >> i & 1 && ((xf[0x1040 + i] >> 1 & 1 && (xf[0x1040 + i] >> 4 & 7) == 0) || (xf[0x1012] & 1))) pk.divide |= (uint8_t)(1u << i);
-    for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) if (tev_reg[i][j] < 0 || tev_reg[i][j] > 255) pk.wide |= (uint8_t)(1u << i);
+    for (int i = 0; i < 4; i++) if (used_regs >> i & 1) for (int j = 0; j < 4; j++) if (tev_reg[i][j] < 0 || tev_reg[i][j] > 255) pk.wide |= (uint8_t)(1u << i);
     pk.fog = bp[0xF1] >> 21 & 7;
     if (pk.fog == 1 || pk.fog == 3) pk.fog = 0;
     pk.fog_ortho = pk.fog && bp[0xF1] >> 20 & 1;
     pk.dst_alpha = bp[0x42] >> 8 & 1 && !(bp[0x41] & 1);
 }
 
+/* The vertex shader's constants that this key reads, but for the rows of draw's own matrices. */
+static struct { uint8_t at, n; } runs[24];
+static uint32_t run_count;
+static int lit;
+static void one_run(uint32_t at, uint32_t n)
+{
+    if (run_count && runs[run_count - 1].at + runs[run_count - 1].n == at) { runs[run_count - 1].n = (uint8_t)(runs[run_count - 1].n + n); return; }
+    runs[run_count].at = (uint8_t)at;
+    runs[run_count++].n = (uint8_t)n;
+}
+static void vertex_runs(void)
+{
+    uint32_t lights = 0, rows = fmt->matrix_mask & 1;
+    run_count = 0;
+    lit = 0;
+    for (int i = 0; i < 4; i++) if (vk.channel[i] & 2) { lit = 1; lights |= (vk.channel[i] >> 2 & 15) | (vk.channel[i] >> 11 & 15u) << 4; }
+    one_run(VC_PROJECTION, 4);
+    if (!vk.position_index) { one_run(VC_POSITION, 3); if (lit) one_run(VC_NORMAL, 3); }
+    for (uint32_t t = 0; t < 8; t++) if (vk.outputs & (uint32_t)OUT_COORD0 << t && vk.gen[t].type < 2) {
+        if (vk.gen[t].index) rows = 1; else one_run(VC_TEXTURE + 3 * t, 3);
+    }
+    if (vk.dual) for (uint32_t t = 0; t < 8; t++) if (vk.outputs & (uint32_t)OUT_COORD0 << t && vk.gen[t].type < 2) one_run(VC_POST + 3 * t, 3);
+    if (vk.channels) one_run(VC_AMBIENT, 4);
+    for (uint32_t i = 0; i < 8; i++) if (lights >> i & 1) one_run(VC_LIGHTS + 5 * i, 5);
+    if (rows) one_run(VC_ROWS, 64);
+    if (rows && lit && vk.position_index) one_run(VC_NORMAL_ROWS, 32);
+}
+
 static void vertex_key(uint32_t reads)
 {
     memset(&vk, 0, sizeof vk);
     vk.outputs = reads;
-    vk.attributes = fmt.attributes;
+    vk.attributes = fmt->attributes;
     vk.channels = xf[0x1009] & 3;
     if (vk.channels > 2) vk.channels = 2;
     vk.dual = xf[0x1012] & 1;
-    vk.position_index = matrix_mask & 1;
-    for (int i = 0; i < 4; i++) if ((i & 1) < vk.channels) vk.channel[i] = xf[0x100E + i] & 0x7FFF;
+    vk.position_index = !fmt->matrix_mask || fmt->matrix_mask & 1;
     for (int i = 0; i < 8; i++) if (reads & (uint32_t)OUT_COORD0 << i) {
         uint32_t t = xf[0x1040 + i], type = t >> 4 & 7;
         vk.gen[i].type = type;
@@ -626,8 +671,13 @@ static void vertex_key(uint32_t reads)
         vk.gen[i].projective = !type && t >> 1 & 1;
         vk.gen[i].stq = 0;
         vk.gen[i].normalize = vk.dual && xf[0x1050 + i] >> 8 & 1;
-        vk.gen[i].index = matrix_mask >> (i + 1) & 1;
+        vk.gen[i].index = fmt->matrix_mask >> (i + 1) & 1;
     }
+    uint32_t colors = reads & (OUT_COLOR0 | OUT_COLOR1); /* what isn't read makes no shader of its own */
+    for (int i = 0; i < 8; i++) if (vk.gen[i].type >= 2) colors |= 1u << (vk.gen[i].type & 1);
+    if (!colors) vk.channels = 0;
+    for (int i = 0; i < 4; i++) if ((i & 1) < vk.channels && colors >> (i & 1) & 1) vk.channel[i] = xf[0x100E + i] & 0x7FFF;
+    vertex_runs();
 }
 
 static GpuProgram *program(void)
@@ -667,6 +717,7 @@ static uint32_t cuts[32][3], cut_count; /* parts of the next texture that the lo
 static void textures(void)
 {
     d.tex_mask = 0;
+    memset(d.tex, 0, sizeof d.tex);          /* what isn't there is the same for all */
     for (int i = 0; i < 8; i++) {
         uint8_t kind = 0;
         if (used_maps >> i & 1) {
@@ -750,19 +801,24 @@ static float mantissa_float(uint32_t v) { return rt_f32((v & 0x7FF) << 12 | (v >
 static void pixel_constants(void)
 {
     float (*c)[4] = psc;
-    for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) { c[PC_REGISTERS + i][j] = of_255[1024 + tev_reg[i][j]]; c[PC_KONST + i][j] = of_255[1024 + tev_konst[i][j]]; }
-    c[PC_ALPHA][0] = (float)(bp[0xF3] & 255);
-    c[PC_ALPHA][1] = (float)(bp[0xF3] >> 8 & 255);
-    c[PC_ALPHA][2] = (float)(bp[0x42] & 255) / 255;
-    c[PC_FOG][0] = mantissa_float(bp[0xEE]);
-    c[PC_FOG][1] = (float)(bp[0xEF] & 0xFFFFFF) / 16777216;
-    c[PC_FOG][2] = mantissa_float(bp[0xF1]);
-    c[PC_FOG][3] = 1.f / (float)(1u << (bp[0xF0] & 31));
-    for (int i = 0; i < 3; i++) c[PC_FOG_COLOR][i] = (float)(bp[0xF2] >> (16 - 8 * i) & 255) / 255;
-    c[PC_DEPTH][0] = (xff(0x101F) - xff(0x101C)) / 16777216; /* the depth where z / w is 0, and what 1 adds */
-    c[PC_DEPTH][1] = xff(0x101C) / 16777216;
+    for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) { /* what isn't read stays as it was, so that it keeps no two draws apart */
+        if (used_regs >> i & 1) c[PC_REGISTERS + i][j] = of_255[1024 + tev_reg[i][j]];
+        if (used_regs >> i & 16) c[PC_KONST + i][j] = of_255[1024 + tev_konst[i][j]];
+    }
+    if (pk.alpha_comp0 != 7) c[PC_ALPHA][0] = (float)(bp[0xF3] & 255);
+    if (pk.alpha_comp1 != 7) c[PC_ALPHA][1] = (float)(bp[0xF3] >> 8 & 255);
+    if (pk.dst_alpha) c[PC_ALPHA][2] = (float)(bp[0x42] & 255) / 255;
+    if (pk.fog) {
+        c[PC_FOG][0] = mantissa_float(bp[0xEE]);
+        c[PC_FOG][1] = (float)(bp[0xEF] & 0xFFFFFF) / 16777216;
+        c[PC_FOG][2] = mantissa_float(bp[0xF1]);
+        c[PC_FOG][3] = 1.f / (float)(1u << (bp[0xF0] & 31));
+        for (int i = 0; i < 3; i++) c[PC_FOG_COLOR][i] = (float)(bp[0xF2] >> (16 - 8 * i) & 255) / 255;
+        c[PC_DEPTH][0] = (xff(0x101F) - xff(0x101C)) / 16777216; /* the depth where z / w is 0, and what 1 adds */
+        c[PC_DEPTH][1] = xff(0x101C) / 16777216;
+    }
 #define SU(coord, t) (float)((bp[0x30 + 2 * (coord) + (t)] & 0xFFFF) + 1)
-    for (int i = 0; i < pk.stages; i++) {
+    for (int i = 0; i < pk.stages; i++) if (pk.stage[i].textured) {
         int m = pk.stage[i].map, k = pk.stage[i].coord;
         uint32_t image = map_reg(m, 8);
         float w = (float)((image & 0x3FF) + 1), h = (float)((image >> 10 & 0x3FF) + 1);
@@ -773,9 +829,9 @@ static void pixel_constants(void)
         s[1] = (pk.stage[i].indirect ? 1 : SU(k, 1) / h) * (copy ? u->scale[1] : 1);
         s[2] = copy ? u->offset[0] : 0;
         s[3] = copy ? u->offset[1] : 0;
-        z[0] = 1 / w; z[1] = 1 / h; z[2] = SU(k, 0); z[3] = SU(k, 1);
+        if (pk.stage[i].indirect) z[0] = 1 / w, z[1] = 1 / h, z[2] = SU(k, 0), z[3] = SU(k, 1);
     }
-    for (int m = 0; m < 3; m++) {
+    for (int m = 0; m < 3 && pk.ind_stages; m++) {
         uint32_t a = bp[6 + 3 * m], b = bp[7 + 3 * m], e = bp[8 + 3 * m];
         int scale = (int)((a >> 22 & 3) | (b >> 22 & 3) << 2 | (e >> 22 & 3) << 4) - 17;
         float (*r)[4] = &c[PC_INDIRECT + 2 * m];
@@ -817,6 +873,8 @@ static void state(void)
         if (lop == 5) d.color_write = d.alpha_write = 0;
         else if (lop == 0) { d.blend = 1; d.blend_src = d.blend_dst = 0; d.subtract = 0; }
     }
+    if (!d.blend) d.blend_src = d.blend_dst = d.dst_alpha_one = 0; /* what isn't used is the same for all */
+    if (!d.z_test) d.z_func = 7;
     d.cull = bp[0] >> 14 & 3;
     float ox = (float)(bp[0x59] & 0x3FF) * 2, oy = (float)(bp[0x59] >> 10 & 0x3FF) * 2;
     float w = fabsf(xff(0x101A)), h = fabsf(xff(0x101B)), range = xff(0x101C), far_ = xff(0x101F), sx = scale_x, sy = scale_y;
@@ -833,10 +891,88 @@ static void state(void)
     d.scissor[0] = x0; d.scissor[1] = y0; d.scissor[2] = x1 - x0; d.scissor[3] = y1 - y0;
 }
 
-static void flush(void)
+/* ---- one draw of many ----
+ * A game changes registers between two draws that turn out to be alike: it sets one to what it was, or one that nothing
+ * reads, or only the matrix that places the next object. So when a register changes, what the draws before it
+ * need is worked out, and they are held: if the next ones need the same, they go with them. For the matrices to
+ * differ, each vertex has its matrix's number: MATRICES of them have room among the constants, fewer with normals. */
+enum { MATRICES = 21, LIT_MATRICES = 10 };
+static struct {
+    Batch b;                                 /* no indices: nothing is held */
+    GpuDraw d;
+    float vs[VC_COUNT][4], ps[PC_COUNT][4];
+    uint32_t matrices, piece;                /* its first */
+    int lit;
+} held;
+
+static void post(void) /* what is held goes to the GPU */
 {
-    uint32_t n = batch.indices;
-    if (!n) { batch.vertices = batch.words = batch.pieces = 0; return; }
+    if (!held.b.indices) return;
+    if (posted - posted_before == JOBS) {    /* what this batch needs is kept */
+        uint32_t since = 0;
+        while (LOAD(ended) != posted) if (work_on_one(own)) since = 0; else rt_rest(&since);
+        posted_before = posted;
+    }
+    uint32_t n = held.b.indices;
+    GpuDraw *q = &held.d;
+    volatile uint32_t *v = gpu_room(held.b.words + (n + 1) / 2), *i = v + held.b.words;
+    Job *j = &jobs[posted % JOBS];
+    j->out = v;
+    j->stride = q->vertex_bytes / 4;
+    j->words = held.b.words;
+    j->indices = n;
+    j->piece = pieces + held.piece;
+    j->pieces = held.b.pieces;
+    q->wait = &j->done;
+    q->wait_for = posted + 1;
+    STORE(posted, posted + 1);
+    if (!workers) while (work_on_one(own)) {}
+    if (held.matrices) {
+        q->runs[q->run_count].at = VC_ROWS;
+        q->runs[q->run_count++].n = (uint8_t)(3 * held.matrices);
+        if (held.lit) { q->runs[q->run_count].at = VC_NORMAL_ROWS; q->runs[q->run_count++].n = (uint8_t)(3 * held.matrices); }
+    }
+    q->vs_const = held.vs[0];
+    q->ps_const = held.ps[0];
+    q->vertices = (const void *)v;
+    q->indices = (const void *)i;
+    q->vertex_bytes = held.b.words * 4;
+    q->index_count = n;
+    gpu_draw(q);
+    count.batches++;
+    count.vertices += held.b.vertices;
+    frame_draws++;
+    held.b.indices = 0;
+}
+void gx_send(void) { post(); }
+
+/* The number of the current matrix among those held; -1 if there is no room */
+static int matrix(void)
+{
+    uint32_t most = lit ? LIT_MATRICES : MATRICES, i = held.matrices;
+    while (i--) if (!memcmp(held.vs[VC_ROWS + 3 * i], vsc[VC_POSITION], 48) && (!lit || !memcmp(held.vs[VC_NORMAL_ROWS + 3 * i], vsc[VC_NORMAL], 48))) return (int)i;
+    if (held.matrices == most) return -1;
+    i = held.matrices++;
+    memcpy(held.vs[VC_ROWS + 3 * i], vsc[VC_POSITION], 48);
+    if (lit) memcpy(held.vs[VC_NORMAL_ROWS + 3 * i], vsc[VC_NORMAL], 48);
+    return (int)i;
+}
+static int apart(void) /* why the current draws can't go with those held; -1 if they can */
+{
+    if (d.program != held.d.program || batch.primitive != held.b.primitive) return CUT_PROGRAM;
+    if (d.tex_mask != held.d.tex_mask || memcmp(d.tex, held.d.tex, sizeof d.tex)) return CUT_TEXTURE;
+    if (memcmp(&d.z_test, &held.d.z_test, (size_t)(&d.cull + 1 - &d.z_test)) || memcmp(d.viewport, held.d.viewport, sizeof d.viewport) ||
+        memcmp(d.scissor, held.d.scissor, sizeof d.scissor)) return CUT_STATE;
+    if (memcmp(psc, held.ps, d.ps_count * sizeof *psc)) return CUT_COLORS;
+    for (uint32_t i = 0; i < run_count; i++) if (memcmp(vsc[runs[i].at], held.vs[runs[i].at], runs[i].n * sizeof *vsc)) return CUT_MATRICES;
+    if (held.b.vertices + batch.vertices > MAX_VERTICES || held.b.indices + batch.indices > MAX_INDICES || held.b.words + batch.words > MAX_WORDS) return CUT_FULL;
+    return -1;
+}
+
+static int never_together;                   /* tests: each by itself */
+static void hold(void)
+{
+    if (!batch.indices) { batch.vertices = batch.words = batch.pieces = 0; return; }
     if (dirty & D_PIXEL) { pixel_key(); dirty |= D_TEXTURE | D_CONST_PS | D_VERTEX; }
     if (dirty & D_TEXTURE) { textures(); dirty |= D_CONST_PS | D_VERTEX; }
     if (dirty & (D_VERTEX | D_FORMAT)) {
@@ -848,50 +984,46 @@ static void flush(void)
     if (dirty & D_CONST_VS) vertex_constants();
     if (dirty & D_CONST_PS) pixel_constants();
     if (dirty & D_STATE) state();
-    d.vs_count = VC_UNLIT;
-    for (int i = 0; i < 4; i++) if (vk.channel[i] & 2) d.vs_count = VC_ROWS;
-    if (matrix_mask) {
-        if (dirty & D_ROWS) {
-            for (uint32_t i = 0; i < 64; i++) row(vsc[VC_ROWS + i], 4 * i, 4);
-            for (uint32_t i = 0; i < 32; i++) row(vsc[VC_NORMAL_ROWS + i], 0x400 + 3 * i, 3);
-        }
-        d.vs_count = VC_COUNT;
+    if (fmt->matrix_mask && dirty & D_ROWS) {
+        for (uint32_t i = 0; i < 64; i++) row(vsc[VC_ROWS + i], 4 * i, 4);
+        for (uint32_t i = 0; i < 32; i++) row(vsc[VC_NORMAL_ROWS + i], 0x400 + 3 * i, 3);
     }
-    dirty = dirty & D_ROWS && !matrix_mask ? D_ROWS : 0;
-    d.vs_const = vsc[0];
-    d.ps_const = psc[0];
+    dirty = dirty & D_ROWS && !fmt->matrix_mask ? D_ROWS : 0;
     d.ps_count = pk.ind_stages ? PC_COUNT : PC_STAGE + pk.stages;
     if (d.program && d.scissor[2] > 0 && d.scissor[3] > 0 && d.viewport[2] > 0 && d.viewport[3] > 0) {
-        if (posted - posted_before == JOBS) {    /* what this batch needs is kept */
-            uint32_t since = 0;
-            while (LOAD(ended) != posted) if (work_on_one(own)) since = 0; else rt_rest(&since);
-            posted_before = posted;
+        int why = !held.b.indices ? CUT_PASS : never_together ? CUT_FULL : apart(), row_ = 0;
+        count.parts++;
+        if (why < 0 && !fmt->matrix_mask && (row_ = matrix()) < 0) why = CUT_FULL;
+        if (why < 0) {
+            held.b.vertices += batch.vertices;
+            held.b.indices += batch.indices;
+            held.b.words += batch.words;
+            held.b.pieces += batch.pieces;
+        } else {
+            count.cut[why]++;
+            post();
+            held.d = d;
+            held.b = batch;
+            held.d.primitive = (uint8_t)batch.primitive;
+            held.d.vertex_bytes = fmt->stride * 4;
+            held.d.run_count = run_count;
+            for (uint32_t i = 0; i < run_count; i++) {
+                held.d.runs[i].at = runs[i].at;
+                held.d.runs[i].n = runs[i].n;
+                memcpy(held.vs[runs[i].at], vsc[runs[i].at], runs[i].n * sizeof *vsc);
+            }
+            memcpy(held.ps, psc, d.ps_count * sizeof *psc);
+            held.lit = lit;
+            held.piece = pieces_used;
+            held.matrices = 0;
+            row_ = fmt->matrix_mask ? 0 : matrix();
         }
-        volatile uint32_t *v = gpu_room(batch.words + (n + 1) / 2), *i = v + batch.words;
-        Job *j = &jobs[posted % JOBS];
-        describe(j);
-        j->out = v;
-        j->words = batch.words;
-        j->indices = n;
-        j->piece = pieces + pieces_used;
-        j->pieces = batch.pieces;
+        for (Piece *q = pieces + pieces_used, *end = q + batch.pieces; q < end; q++) q->row = (uint8_t)(3 * row_);
         pieces_used += batch.pieces;
-        d.wait = &j->done;
-        d.wait_for = posted + 1;
-        STORE(posted, posted + 1);
-        if (!workers) while (work_on_one(own)) {}
-        d.primitive = (uint8_t)batch.primitive;
-        d.vertices = (const void *)v;
-        d.indices = (const void *)i;
-        d.vertex_bytes = batch.words * 4;
-        d.index_count = n;
-        gpu_draw(&d);
-        count.batches++;
-        count.vertices += batch.vertices;
-        frame_draws++;
     }
     batch.vertices = batch.indices = batch.words = batch.pieces = 0;
 }
+static void flush(void) { hold(); post(); }
 
 /* ---- copies from the frame buffer ---- */
 static void clear_rectangle(int x, int y, int w, int h) /* as a draw, so that only this much is cleared */
@@ -921,7 +1053,7 @@ static void clear_rectangle(int x, int y, int w, int h) /* as a draw, so that on
     c[0][1] = (float)(bp[0x50] >> 8 & 255) / 255;
     float z = (float)(bp[0x51] & 0xFFFFFF) / 16777215;
     q.program = cp_;
-    q.vs_const = identity[0]; q.vs_count = 8;
+    q.vs_const = identity[0]; q.runs[0].n = 8; q.run_count = 1;
     q.ps_const = c[0]; q.ps_count = 1;
     q.z_test = q.z_write = bp[0x40] >> 4 & 1;
     q.z_func = 7;
@@ -983,7 +1115,7 @@ static void glare(void)
     ps[PC_KONST][3] = (float)(bp[0x72] & 0xFFFFFF) / 65536;
     ps[PC_KONST + 1][0] = 1.f / (float)(1u << (bp[0x70] >> 16 & 7));
     q.program = program;
-    q.vs_const = vs[0]; q.vs_count = VC_TEXTURE + 3;
+    q.vs_const = vs[0]; q.runs[0].n = VC_TEXTURE + 3; q.run_count = 1;
     q.ps_const = ps[0]; q.ps_count = PC_STAGE + 1;
     q.tex[0].texture = from;
     q.tex_mask = 1;
@@ -1001,8 +1133,6 @@ static void glare(void)
     q.indices = (const void *)(v + 9); q.index_count = 3;
     gpu_draw(&q);
 }
-
-static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000; }
 
 static void copy(uint32_t trigger)
 {
@@ -1182,9 +1312,9 @@ static uint32_t run(const uint8_t *p, uint32_t size, int depth)
             if (left < 3) break;
             uint32_t n = be(p + 1, 2);
             if (fmt_vat != (int)(op & 7)) { changed(D_FORMAT); vertex_format(op & 7); }
-            if (left < 3 + n * fmt.size) break;
+            if (left < 3 + n * fmt->size) break;
             draw((op >> 3) & 7, p + 3, n, depth);
-            p += 3 + n * fmt.size;
+            p += 3 + n * fmt->size;
         } else {
             if (warned++ < 10) rt_log("[gx] %02X isn't a command (%s, %u bytes left)\n", op, depth ? "in a display list" : "in the stream", left);
             p++;
@@ -1248,26 +1378,35 @@ static void *renderer(void *arg)
 
 void gx_report(void)
 {
-    static uint64_t then;
+    static uint64_t then, rested_then;
+    static uint32_t idle_then, wait_then, work_then, help_then;
+    static GpuTimes g0;
+    GpuTimes g;
     uint64_t t = now_us();
-    uint32_t n = count.frames - before.frames, per = n ? n : 1;
+    uint32_t n = count.frames - before.frames, per = n ? n : 1, idle = rt_idle_us, waits = rt_renderer_wait_us, work_ = LOAD(worked), help = helped;
+#define EACH(field) ((count.field - before.field) / per)
+    gpu_times(&g);
     rt_log("[gx] %.1f pictures/s; each: %u draws in %u batches, %u vertices, %u copies; %u shaders, %u failed; %u MB of textures, %u refused; %u broken matrices\n",
-           then ? n * 1e6 / (double)(t - then) : 0, (count.draws - before.draws) / per, (count.batches - before.batches) / per,
-           (count.vertices - before.vertices) / per, (count.copies - before.copies) / per, count.programs, gpu_failures(),
+           then ? n * 1e6 / (double)(t - then) : 0, EACH(draws), EACH(batches), EACH(vertices), EACH(copies), count.programs, gpu_failures(),
            gpu_texture_pages / 256, gpu_textures_refused, count.broken);
-    static uint64_t rested_then;
-    static uint32_t idle_then, wait_then, busy_then, showing_then;
-    uint32_t idle = rt_idle_us, waits = rt_renderer_wait_us, busy, showing;
-    gpu_times(&busy, &showing);
-    if (then && n) /* what each takes: the game and what it waits have 33.3 ms for 30 a second, and so has each of the others */
-        rt_log("[time] a picture: the game %u us, and %u more waiting for the renderer; the renderer %u us; the GPU's thread %u us, %u of them waiting for the GPU\n",
-               (uint32_t)((t - then) / n) - (idle - idle_then) / n, (waits - wait_then) / n, (uint32_t)((t - then - (rested - rested_then)) / n),
-               (busy - busy_then) / n, (showing - showing_then) / n);
+    rt_log("[gx] a picture's %u groups of draws became %u; what kept the rest apart: %u shaders, %u textures, %u blending and depth, %u colours, %u matrices and lights, %u no room, %u the start or a copy\n",
+           EACH(parts), EACH(batches), EACH(cut[CUT_PROGRAM]), EACH(cut[CUT_TEXTURE]), EACH(cut[CUT_STATE]), EACH(cut[CUT_COLORS]), EACH(cut[CUT_MATRICES]), EACH(cut[CUT_FULL]), EACH(cut[CUT_PASS]));
+    if (then && n) { /* what each takes: the game and what it waits have 33.3 ms for 30 a second, and so has each of the others */
+        rt_log("[time] a picture, the CPU: the game %u us, and %u more waiting for the renderer; the renderer %u us, %u of them on vertices; %u us of vertices on the other threads; the GPU's thread %u us: %u waiting for the GPU, %u for vertices, %u making textures and shaders\n",
+               (uint32_t)((t - then) / n) - (idle - idle_then) / n, (waits - wait_then) / n, (uint32_t)((t - then - (rested - rested_then)) / n), (help - help_then) / n,
+               (work_ - work_then) / n, (g.busy - g0.busy) / n, (g.showing - g0.showing) / n, (g.vertices - g0.vertices) / n, (g.making - g0.making) / n);
+        uint32_t timed = g.timed - g0.timed;
+        if (timed) rt_log("[time] a picture, the GPU: %u us from its first command to its last pixel, which was %u us after the CPU's last command; %u words of commands\n",
+                          (g.gpu - g0.gpu) / timed, (g.late - g0.late) / timed, (g.words - g0.words) / n);
+        else rt_log("[time] a picture, the GPU: not measured here\n");
+    }
+    rt_stage_report(then ? n : 0);
     rested_then = rested;
-    busy_then = busy;
-    showing_then = showing;
+    g0 = g;
     idle_then = idle;
     wait_then = waits;
+    work_then = work_;
+    help_then = help;
     before = count;
     then = t;
     game_report();

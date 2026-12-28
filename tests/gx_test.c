@@ -16,6 +16,7 @@ void rt_profile_report(void) {}
 uint8_t *rt_mem;
 uint64_t rt_io_read(uint32_t a, int n) { (void)a; (void)n; abort(); }
 void rt_io_write(uint32_t a, uint64_t v, int n) { (void)a; (void)v; (void)n; abort(); }
+void rt_wrong_access(uint32_t a, int w) { (void)a; (void)w; abort(); }
 void rt_log(const char *f, ...) { va_list a; va_start(a, f); vprintf(f, a); va_end(a); fflush(stdout); }
 
 static const char *keep;
@@ -503,6 +504,85 @@ static void middle_copy(void) /* the keyboard's: it clears the depth, and no pic
     expect("the depth is cleared", 345, 330, 0x20, 0xC0, 0x40, 255, 1);
 }
 
+/* Draws that differ in what may go together and in what may not, one after another and over each other, held to be one
+ * and then each by itself: the pictures are to be the same, with fewer draws. */
+static void random_scene(uint32_t n)
+{
+    static const float identity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    int on = 1;
+    setup();
+    BP(0x40, 1 | 3 << 1 | 1 << 4);
+    BP(0, 1 | 1 << 4); BP(0x28, 0x40); BP(0xC0, 0x08F8AF); BP(0xC1, 0x08F2F0);
+    texture_map(0, 0x350000, 64, 64, 1, 0);
+    BP(0x30, 63); BP(0x31, 63);
+    for (int i = 0; i < 9; i++) XFF(0x400 + (uint32_t)i, i % 4 == 0);
+    XF(0x100A, 0x404040FF); XF(0x100E, 0x401); XF(0x603, 0xFFFFFFFF);
+    for (uint32_t i = 0; i < 3; i++) XFF(0x60A + i, i == 2 ? 100 : 30);
+    CP(0x71, cp[0x70]);
+    while (n--) {
+        int v[4] = {(int)(rnd() & 255), (int)(rnd() & 255), 90, 255};
+        switch (rnd() % 14) {
+        case 0: case 1: case 2: case 3: { /* the next object's matrix, now and then one of before */
+            uint32_t i = rnd() % 40, at = 3 * (rnd() % 10);
+            for (uint32_t k = 0; k < 12; k++) XFF(4 * at + k, identity[k] * (k == 0 ? 1 + (float)i / 40 : 1) + (k == 3 ? (float)(i * 7) : k == 7 ? (float)(i * 3) : 0));
+            for (uint32_t k = 0; k < 9; k++) XFF(0x400 + 3 * at + k, k % 4 ? (float)i / 50 : 1);
+            XF(0x1018, 0x3CF3CF00u | at);
+            break;
+        }
+        case 4: BP(0x40, 1 | 7 << 1 | 1 << 4); BP(0x40, 1 | 3 << 1 | 1 << 4); break; /* set, and set back */
+        case 5: tev_reg_(2, 0, v); tev_reg_(3, 1, v); break;                        /* nothing reads them */
+        case 6: if (!(rnd() % 3)) { v[3] = 128; tev_reg_(1, 0, v); BP(0xC0, rnd() & 1 ? 0x08F82F : 0x08F8AF); } break;
+        case 7: BP(0x41, rnd() & 1 ? 0x18 : 0x18 | 1 | 4 << 8 | 5 << 5); break;
+        case 8: on = (int)(rnd() & 1); XF(0x100E, on ? 0x401 | 2 | 1 << 2 | 2 << 7 : 0x401); break;
+        case 9: texture_map(0, rnd() & 1 ? 0x350000 : 0x350400, 64, 64, 1, 0); break;
+        case 10: BP(0x21, (342 + (rnd() & 1 ? 639 : 400)) << 12 | (342 + 455)); break;
+        default: break;
+        }
+        uint32_t w = 20 + rnd() % 60, c = rnd() | 0xFF, x = rnd() % 300, y = rnd() % 200;
+        float z = -1 - (float)(rnd() % 90);
+        w8(0x80 | (rnd() & 1)); w16(4);          /* two formats that are the same */
+        vertex((float)x, (float)y, z, c, 0, 0); vertex((float)(x + w), (float)y, z, c, 1, 0);
+        vertex((float)(x + w), (float)(y + w), z, c, 1, 1); vertex((float)x, (float)(y + w), z, c, 0, 1);
+    }
+}
+static void together(void)
+{
+    static uint8_t scene[2][GPU_HEIGHT][GPU_WIDTH][4];
+    static uint8_t commands[sizeof stream];
+    uint32_t parts = 0, sent[2] = {0, 0};
+    for (uint32_t i = 0; i < 0x1000; i++) rt_mem[0x350000 + i] = (uint8_t)rnd();
+    for (int k = 0; k < 40; k++) {
+        len = 0;
+        random_scene(20 + rnd() % 200);
+        uint32_t n = len;
+        memcpy(commands, stream, n);
+        for (never_together = 0; never_together < 2; never_together++) {
+            uint32_t was = count.batches, had = count.parts;
+            memcpy(stream, commands, n);
+            len = 0;
+            setup();
+            BP(0x4F, 0); BP(0x50, 0x40); BP(0x51, 0xFFFFFF); BP(0x40, 1 | 7 << 1 | 1 << 4);
+            go();
+            clear_rectangle(0, 0, GPU_WIDTH, GPU_ROWS);
+            memcpy(stream, commands, n);
+            len = n;
+            go();
+            sent[never_together] += count.batches - was;
+            if (!never_together) parts += count.parts - had;
+            glReadPixels(0, 0, GPU_WIDTH, GPU_HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, scene[never_together]);
+        }
+        never_together = 0;
+        if (memcmp(scene[0], scene[1], sizeof *scene)) {
+            uint32_t bad = 0;
+            for (uint32_t i = 0; i < sizeof *scene; i++) bad += ((uint8_t *)scene[0])[i] != ((uint8_t *)scene[1])[i];
+            printf("FAIL scene %d: %u bytes differ between draws together and apart\n", k, bad);
+            failures++;
+        }
+    }
+    check("draws go together", sent[0] * 2 < sent[1]);
+    printf("draws together: %u parts in %u, the same picture as in %u\n", parts, sent[0], sent[1]);
+}
+
 static void many_shaders(void) /* the features that random colours don't reach, for the compilers */
 {
     for (int n = 0; n < 60; n++) {
@@ -523,12 +603,12 @@ static void many_shaders(void) /* the features that random colours don't reach, 
         for (uint32_t i = 0; i < 4; i++) { XF(0x1040 + i, (rnd() & 1) << 1 | (rnd() % 4 ? 0 : 2) << 4 | rnd() % 7 << 7); XF(0x1050 + i, 61 | (rnd() & 1) << 8); }
         CP(0x50, (rnd() & 0x1FF) | 1 << 9 | 1 << 11 | 1 << 13 | 1 << 15); CP(0x60, 1 | 1 << 2);
         CP(0x70, 1 | 4 << 1 | 4 << 10 | 1 << 13 | 5 << 14 | 1 << 17 | 5 << 18 | 1 << 21 | 4 << 22); CP(0x80, 1 | 4 << 1);
-        int m = __builtin_popcount(matrix_mask);
+        int m;
         go();
         vertex_format(0);
-        m = fmt.matrices;
+        m = fmt->matrices;
         w8(0x80); w16(4);
-        for (int i = 0; i < 4; i++) { for (int j = 0; j < m; j++) w8(0); for (uint32_t j = 0; j < fmt.size - (uint32_t)m; j++) w8(rnd() & 0x3F); }
+        for (int i = 0; i < 4; i++) { for (int j = 0; j < m; j++) w8(0); for (uint32_t j = 0; j < fmt->size - (uint32_t)m; j++) w8(rnd() & 0x3F); }
         go();
     }
 }
@@ -550,6 +630,7 @@ int main(int argc, char **argv)
     indirect();
     buttons();
     middle_copy();
+    together();
     many_shaders();
     check("every shader was made", !gpu_failures());
     check("OpenGL has no errors", glGetError() == GL_NO_ERROR);

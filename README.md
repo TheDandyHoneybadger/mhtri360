@@ -106,7 +106,14 @@ python3 tests/run_tests.py
   número 999, a folha inteira deles.
 - Para achar os outros botões, o teste no PC (em `capturas`) e o Xenia (em `cache\folhas`) guardam as folhas de sprites
   que o jogo usa, `folha_*`, e a lista das partes desenhadas, `folhas.txt`. O console não grava nada disso.
-- A linha `[time]` do log diz quanto o jogo, o renderizador e a thread da GPU levam por quadro.
+- As linhas `[time]` do log medem, por quadro, a CPU (o jogo, o renderizador, os vértices e a thread da GPU) e, à parte, a GPU,
+  pelo relógio dela mesma: se o último pixel sai logo depois do último comando, quem limita é a CPU; se demora, é a GPU.
+  A última delas divide o tempo do jogo em lógica, modelos, desenho, som e espera.
+- Desenhos seguidos que precisam do mesmo vão à GPU como um só, mesmo que o jogo tenha mexido em registradores entre eles, e
+  mesmo que cada um tenha a sua matriz: cada vértice leva o número da dele. O log diz quantos se juntaram e o que separou os outros.
+- `runtime/g3d.c` faz com vetores o que a biblioteca de modelos do jogo faz com cada matriz: levá-la à câmera e dobrar as
+  peles pelos ossos. Nas primeiras vezes, e de vez em quando, o código do jogo roda também; se algo sair diferente, o log
+  mostra `[g3d]` e o do jogo volta a valer.
 - As linhas `[slow]` dizem onde o jogo gasta o tempo: a função que fez a última chamada, vista a cada milissegundo.
 - Os registradores do Wii são variáveis locais do C (`recomp/flow.py`): uma análise do programa todo decide o que passa
   como argumento e deixa de fora o que cada função só guarda e devolve. O 360 para uns 40 ciclos quando lê o que acabou

@@ -19,8 +19,9 @@ typedef struct { uint8_t location, format, offset_words; } GpuAttr;
 enum { GPU_BLEND_OFF = 0xFF };
 typedef struct {
     GpuProgram *program;
-    const float *vs_const, *ps_const;               /* vec4s */
-    uint32_t vs_count, ps_count;
+    const float *vs_const, *ps_const;               /* vec4s: all of them for gpu_draw, the runs one after another for dev_draw */
+    uint32_t run_count, ps_count;
+    struct { uint8_t at, n; } runs[24];             /* the vertex shader's that it reads; the pixel shader's are the first */
     struct { GpuTexture *texture; uint8_t wrap_s, wrap_t, linear, mip; } tex[8]; /* wrap: 0 clamp, 1 repeat, 2 mirror */
     uint32_t tex_mask;
     uint8_t z_test, z_write, z_func;                /* 0 never, 1 <, 2 ==, 3 <=, 4 >, 5 !=, 6 >=, 7 always */
@@ -49,7 +50,15 @@ void gpu_draw(const GpuDraw *d);
 GpuTexture *gpu_copy_texture(uint32_t rows);        /* GPU_WIDTH wide, for gpu_copy */
 void gpu_copy(GpuTexture *to, int x, int y, int width, int height); /* the target's rectangle to the same texels */
 void gpu_present(uint32_t clear_argb, float clear_depth, int clear_color, int clear_z); /* shows the picture */
-void gpu_times(uint32_t *busy, uint32_t *showing);  /* us of the GPU's thread since the start, but for its rests */
+/* Since the start, each in us but the last three. The GPU's own time is measured by its own clock, where there is one:
+ * a picture's is from its first command to its last pixel, and late is how long after the last command was given that was.
+ * With a GPU that waits for the CPU late is next to nothing; with one that is behind it is most of a picture. */
+typedef struct {
+    uint32_t busy, showing, vertices, making;        /* the GPU's thread but for its rests; of it waiting for the GPU, for vertices, and making textures and shaders */
+    uint32_t gpu, late, timed, words;                /* timed: in how many pictures; words: of commands to the GPU */
+} GpuTimes;
+void gpu_times(GpuTimes *t);
+extern GpuTimes gpu_spent;                          /* the GPU's thread's */
 uint32_t gpu_failures(void);                        /* shaders that couldn't be made */
 extern volatile uint32_t gpu_textures_refused;      /* there was no room for them */
 extern volatile uint32_t gpu_texture_pages;         /* of 4 KB, in use */
@@ -156,6 +165,7 @@ int gx_texture_decode(uint32_t format, uint32_t width, uint32_t height, const ui
 
 /* ---- the command stream ---- */
 void gx_start(void);
+void gx_send(void);                      /* to the GPU with what is held for more to join it: a texture of it may change */
 void gx_write(uint64_t v, int size);     /* to the FIFO, from the game's thread */
 void gx_publish(void);                   /* lets the renderer see what was written so far */
 int gx_busy(void);                       /* the renderer has something to do */

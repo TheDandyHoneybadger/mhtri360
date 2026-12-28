@@ -34,11 +34,24 @@ typedef struct Thread {
     uint32_t context;      /* the guest's OSContext; 0 for the first thread until it is saved */
     uint32_t interrupted;  /* the context an interrupt in progress on this thread will load to return */
     int ending;            /* its context was cleared: it isn't coming back */
+    int stage;             /* where it was left */
     sem_t wake;
     Ctx c;
 } Thread;
 
 static Thread *threads, *current;
+
+static int stage;
+static uint32_t stage_since, stage_ticks[STAGES];
+int rt_stage(int now)
+{
+    uint32_t t = (uint32_t)rt_time_base();
+    int before = stage;
+    stage_ticks[before] += t - stage_since;
+    stage_since = t;
+    stage = now;
+    return before;
+}
 
 static void unlink_thread(Thread *t)
 {
@@ -106,6 +119,7 @@ static void switch_to(Thread *t)
 {
     Thread *from = current;
     current = t;
+    from->stage = rt_stage(t->stage);
     rt_running = &t->c;
     if (from->ending) {
         unlink_thread(from);
@@ -180,7 +194,7 @@ static void interrupt(Ctx *c, int kind)
     uint32_t outer = self->interrupted, context = rt_r32(CURRENT_CONTEXT);
     /* With no current thread the scheduler is waiting for one to be ready. It looks again by itself after the
      * interrupt; switching from here would leave its wait half done. */
-    int idle = !rt_r32(CURRENT_THREAD);
+    int idle = !rt_r32(CURRENT_THREAD), was = rt_stage(kind == INT_DSP || kind == INT_AI_DMA ? STAGE_SOUND : STAGE_INTERRUPT);
     self->interrupted = context;
     c->msr &= ~MSR_EE;
     c->r[1] = (c->r[1] - 0x200) & ~15u;
@@ -213,6 +227,7 @@ static void interrupt(Ctx *c, int kind)
         guest_OSEnableScheduler(c);
         if (!idle) guest___OSReschedule(c);
     }
+    (void)rt_stage(was);
     rt_w32(CURRENT_CONTEXT, context);
     self->interrupted = outer;
     *c = saved;
@@ -264,6 +279,21 @@ void rt_profile_report(void)
     looks = rests = 0;
 }
 
+/* Of the game's time for a picture, by what it was doing; without pictures only a start */
+void rt_stage_report(uint32_t pictures)
+{
+    static const char *const names[STAGES] = {"the rest of it", "the game itself", "the models' joints", "their materials", "their view", "their drawing", "the rest of the drawing", "sound", "interrupts", "waiting"};
+    static uint32_t before[STAGES];
+    char line[400];
+    int at = 0;
+    for (int i = 0; i < STAGES; i++) {
+        uint32_t now = stage_ticks[i];
+        at += snprintf(line + at, sizeof line - (size_t)at, "%s%s %u", i ? ", " : "", names[i], (unsigned)((uint64_t)(now - before[i]) * 4 / 243 / (pictures ? pictures : 1)));
+        before[i] = now;
+    }
+    if (pictures) rt_log("[time] of the game, us a picture: %s\n", line);
+}
+
 volatile uint32_t rt_idle_us, rt_renderer_wait_us;
 void rt_poll(Ctx *c)
 {
@@ -285,11 +315,12 @@ void rt_poll(Ctx *c)
         static uint32_t since;
         struct timespec t = {0, 200000};
         uint64_t from = rt_time_base();
-        int behind = gx_busy();
+        int behind = gx_busy(), was = rt_stage(STAGE_REST);
         resting = 1;
         if (behind) rt_rest(&since);         /* soon over */
         else { nanosleep(&t, NULL); since = 0; }
         resting = 0;
+        (void)rt_stage(was);
         uint32_t us = (uint32_t)((rt_time_base() - from) * 4 / 243);
         rt_idle_us += us;
         if (behind) rt_renderer_wait_us += us;

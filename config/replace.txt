@@ -135,6 +135,24 @@ WPADStartFastSimpleSync
 WPADStopSimpleSync
 WPADStartClearDevice
 
+# the game's models, natively (runtime/g3d.c)
+g3d_calc_view
+g3d_calc_view_lc
+g3d_calc_view_lc_dma
+g3d_calc_skinning
+@mtx34_to_mtx33
+@mtx34_inverse_transpose
+@g3d_workmem_skinning_mtx
+
+# only looked at from outside, for the log's times (runtime/game.c)
+task_slot_table_run
+frame_draw
+G3dProcCalcWorld__Q34nw4r3g3d12ScnMdlSimpleFUlPCQ34nw4r4math5MTX34
+G3dProcCalcMat__Q34nw4r3g3d12ScnMdlSimpleFUlPv
+G3dProcCalcView__Q34nw4r3g3d12ScnMdlSimpleFUlPCQ34nw4r4math5MTX34
+DrawOpa__Q34nw4r3g3d12ScnObjGatherFPUl
+DrawXlu__Q34nw4r3g3d12ScnObjGatherFPUl
+
 # the sound's reverbs, on the mixer's thread (runtime/ax_reverb.c)
 AXFXReverbHiExpCallback
 AXFXReverbHiExpFreeLines

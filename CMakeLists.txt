@@ -13,7 +13,7 @@ if(NOT GAME)
 	message(FATAL_ERROR "no generated code in ${GEN}: run recomp/recomp.py first")
 endif()
 add_executable(mhtri360 ${GAME} runtime/main.c runtime/rt_core.c runtime/rt_hw.c runtime/rt_ios.c runtime/rt_os.c
-	runtime/rt_pad.c runtime/rt_audio.c runtime/ax_mix.c runtime/ax_reverb.c runtime/rt_math.c runtime/rt_trap.c runtime/thp.c runtime/game.c runtime/gx_fifo.c runtime/gx_shader.c runtime/gx_texture.c runtime/gx_icon.c runtime/gpu_queue.c)
+	runtime/rt_pad.c runtime/rt_audio.c runtime/ax_mix.c runtime/ax_reverb.c runtime/rt_math.c runtime/g3d.c runtime/rt_trap.c runtime/thp.c runtime/game.c runtime/gx_fifo.c runtime/gx_shader.c runtime/gx_texture.c runtime/gx_icon.c runtime/gpu_queue.c)
 target_include_directories(mhtri360 PRIVATE runtime "${GEN}")
 set(ICONS "" CACHE PATH "Where tools/icones.py wrote icones.h, if it did")
 if(ICONS)
@@ -27,7 +27,7 @@ if(XSDK)
 	get_filename_component(XSDK_SOURCE "${CMAKE_TOOLCHAIN_FILE}" DIRECTORY)
 	set(XSDK_SOURCE "${XSDK_SOURCE}/../src")
 	target_sources(mhtri360 PRIVATE runtime/gpu_xenos.c)
-	set_source_files_properties(runtime/gx_fifo.c runtime/rt_math.c PROPERTIES COMPILE_OPTIONS "-O3;-Wno-psabi")
+	set_source_files_properties(runtime/gx_fifo.c runtime/rt_math.c runtime/g3d.c PROPERTIES COMPILE_OPTIONS "-O3;-Wno-psabi")
 	set_source_files_properties(runtime/ax_reverb.c PROPERTIES COMPILE_OPTIONS "-O3;-ftree-vectorize") # off in xsdk's compiler
 	target_compile_definitions(mhtri360 PRIVATE MHTRI360_XENON) # the toolchain has no macro of its own for the console
 	target_include_directories(mhtri360 PRIVATE "${CMAKE_CURRENT_LIST_DIR}/runtime" "${XSDK_SOURCE}") # gpu_private.h: the kernel's swap

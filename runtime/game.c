@@ -19,6 +19,17 @@ void guest_GXSetTexCopyDst(Ctx *c);
 void guest_GXCopyTex(Ctx *c);
 void guest_GXInvalidateTexAll(Ctx *c);
 
+/* ---- what takes the game's time ----
+ * The parts of its picture, so that the log can tell them apart. */
+#define STAGE(name, stage) void orig_##name(Ctx *c); void hle_##name(Ctx *c) { int was = rt_stage(stage); orig_##name(c); (void)rt_stage(was); }
+STAGE(task_slot_table_run, STAGE_LOGIC)
+STAGE(frame_draw, STAGE_DRAW)
+STAGE(G3dProcCalcWorld__Q34nw4r3g3d12ScnMdlSimpleFUlPCQ34nw4r4math5MTX34, STAGE_WORLD)
+STAGE(G3dProcCalcMat__Q34nw4r3g3d12ScnMdlSimpleFUlPv, STAGE_MATERIAL)
+STAGE(G3dProcCalcView__Q34nw4r3g3d12ScnMdlSimpleFUlPCQ34nw4r4math5MTX34, STAGE_VIEW)
+STAGE(DrawOpa__Q34nw4r3g3d12ScnObjGatherFPUl, STAGE_MODELS)
+STAGE(DrawXlu__Q34nw4r3g3d12ScnObjGatherFPUl, STAGE_MODELS)
+
 static void bp(uint32_t r, uint32_t v) { gx_write(0x61, 1); gx_write(r << 24 | (v & 0xFFFFFF), 4); }
 
 /* ---- the glow over a scene ----

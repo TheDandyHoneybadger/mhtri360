@@ -32,13 +32,15 @@ static volatile int state;                   /* 1 once the GPU is there, -1 with
 static volatile uint32_t *memory;
 static uint32_t block, block_at, fence[BLOCKS];
 static volatile int ready[BLOCKS];
-static volatile uint32_t busy_us, showing_us, failures;
+static volatile uint32_t failures;
+GpuTimes gpu_spent;
 
 static uint32_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint32_t)((uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000); }
 
 static void execute(const Command *c)
 {
     const uint8_t *more = (const uint8_t *)c + ((sizeof *c + 15) & ~15u);
+    uint32_t start = c->op >= TEXTURE && c->op <= COPY_TEXTURE ? now_us() : 0;
     switch (c->op) {
     case TEXTURE: dev_texture(c->what, (int)c->n[0], c->n[1], c->n[2], c->n[3]); break;
     case LEVEL:
@@ -56,8 +58,11 @@ static void execute(const Command *c)
     case COPY_TEXTURE: dev_copy_texture(c->what, c->n[0]); break;
     case DRAW: {
         const GpuDraw *d = (const GpuDraw *)more;
-        uint32_t since = 0;
-        while (d->wait && (int32_t)(LOAD(*d->wait) - d->wait_for) < 0) rt_rest(&since);
+        if (d->wait && (int32_t)(LOAD(*d->wait) - d->wait_for) < 0) {
+            uint32_t from = now_us(), since = 0;
+            while ((int32_t)(LOAD(*d->wait) - d->wait_for) < 0) rt_rest(&since);
+            gpu_spent.vertices += now_us() - from;
+        }
         dev_draw(d);
         break;
     }
@@ -65,7 +70,7 @@ static void execute(const Command *c)
     case PRESENT: {
         uint32_t from = now_us();
         dev_present(c->n[0], c->f, (int)c->n[1], (int)c->n[2]);
-        STORE(showing_us, showing_us + now_us() - from);
+        gpu_spent.showing += now_us() - from;
         STORE(pictures, pictures + 1);
         break;
     }
@@ -74,11 +79,12 @@ static void execute(const Command *c)
         if (fence[c->n[0]]) {
             uint32_t from = now_us();
             dev_wait(fence[c->n[0]]);
-            STORE(showing_us, showing_us + now_us() - from);
+            gpu_spent.showing += now_us() - from;
         }
         STORE(ready[c->n[0]], 1);
         break;
     }
+    if (c->op >= TEXTURE && c->op <= COPY_TEXTURE) gpu_spent.making += now_us() - start;
 }
 
 static void *thread(void *arg)
@@ -106,7 +112,7 @@ static void *thread(void *arg)
             STORE(done, rd);
         }
         to = now_us();
-        STORE(busy_us, busy_us + to - from);
+        gpu_spent.busy += to - from;
         from = to;
     }
     return NULL;
@@ -234,15 +240,17 @@ volatile uint32_t *gpu_room(uint32_t words)
 
 void gpu_draw(const GpuDraw *d)
 {
-    uint32_t head = (sizeof *d + 15) & ~15u, vs = d->vs_count * 16, ps = d->ps_count * 16;
+    uint32_t head = (sizeof *d + 15) & ~15u, vs = 0, ps = d->ps_count * 16;
+    for (uint32_t i = 0; i < d->run_count; i++) vs += d->runs[i].n * 16u;
     uint8_t *to;
     Command *c = command(DRAW, head + vs + ps, &to);
     GpuDraw *q = (GpuDraw *)(void *)to;
     *q = *d;
     q->vs_const = (const float *)(const void *)(to + head);
     q->ps_const = (const float *)(const void *)(to + head + vs);
-    memcpy(to + head, d->vs_const, vs);
-    memcpy(to + head + vs, d->ps_const, ps);
+    to += head;
+    for (uint32_t i = 0; i < d->run_count; to += d->runs[i++].n * 16) memcpy(to, d->vs_const + 4 * d->runs[i].at, d->runs[i].n * 16u);
+    memcpy(to, d->ps_const, ps);
     send(c);
 }
 
@@ -264,6 +272,5 @@ void gpu_present(uint32_t clear_argb, float clear_depth, int clear_color, int cl
     for (uint32_t since = 0; pictures_sent - LOAD(pictures) > PICTURES;) rt_rest(&since); /* no further behind than this */
 }
 
-/* us of this thread but for its rests, and those of them that it waited for the GPU or showed a picture */
-void gpu_times(uint32_t *busy, uint32_t *showing) { *busy = LOAD(busy_us); *showing = LOAD(showing_us); }
+void gpu_times(GpuTimes *t) { __sync_synchronize(); *t = gpu_spent; } /* each number is whole; between them a little may pass */
 uint32_t gpu_failures(void) { return LOAD(failures); }

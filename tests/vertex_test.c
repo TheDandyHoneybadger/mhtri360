@@ -38,7 +38,6 @@ int main(void)
     int cases = 0;
     rt_mem = rt_reserve();
     static uint32_t out[4096];
-    static Job job;
     if (!start_jobs(0)) return 1;
     tables();
     for (uint32_t i = 0; i < 0x1800000; i++) rt_mem[i] = (uint8_t)rnd();
@@ -56,10 +55,9 @@ int main(void)
         vertex_format(0);
         uint32_t *o = out + (rnd() & 3);         /* each alignment */
         const uint8_t *p = stream + (rnd() & 15);
-        describe(&job);
         sources_used = 0;
         add_sources();
-        uint32_t *stop = vertices(&job, sources[0], p, n, o);
+        uint32_t *stop = vertices(fmt, cp[0x30], sources[0], p, n, o);
         for (uint32_t v = 0; v < n; v++) {
             uint8_t m[12] = {(uint8_t)cp[0x30]};
             for (int i = 0; i < 9; i++) if (mats >> i & 1) m[i] = *p++ & 63;
@@ -78,13 +76,13 @@ int main(void)
                 e = at(&p, tm, 5, (1 + t2) * c);
                 for (uint32_t i = 0; i < 2; i++) want[k++] = i < 1 + t2 ? rt_u32(number(e + i * c, tf) * (tf < 4 ? scales[ts] : 1)) : 0;
             }
-            for (int i = 0; i < 3; i++) if (mats && (!i || mats & (i == 1 ? 0xF0 : 0x100))) want[k++] = (uint32_t)m[4 * i + 3] << 24 | m[4 * i + 2] << 16 | m[4 * i + 1] << 8 | m[4 * i];
+            for (int i = 0; i < 3; i++) if (!i || mats & (i == 1 ? 0xF0 : 0x100)) want[k++] = (uint32_t)m[4 * i + 3] << 24 | m[4 * i + 2] << 16 | m[4 * i + 1] << 8 | m[4 * i];
             for (uint32_t i = 0; i < k; i++, words++) {
                 float a = rt_f32(o[words]), b = rt_f32(want[i]);
                 if (o[words] != want[i] && a != b && !(a != a && b != b)) { printf("case %d, vertex %u, word %u: %08X, not %08X\n", t, v, i, o[words], want[i]); return 1; }
             }
         }
-        if (stop != o + words || words != n * fmt.stride) { printf("case %d: %u words\n", t, (unsigned)(stop - o)); return 1; }
+        if (stop != o + words || words != n * fmt->stride) { printf("case %d: %u words\n", t, (unsigned)(stop - o)); return 1; }
         cases++;
     }
     printf("%d vertex formats\n", cases);

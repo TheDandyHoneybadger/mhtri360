@@ -21,6 +21,11 @@ extern volatile uint32_t rt_idle_us, rt_renderer_wait_us; /* with no thread to r
 void rt_call_back(uint32_t fn, uint32_t a, uint32_t b); /* runs fn(a, b) as an interrupt, at the next poll */
 int rt_boot(const char *dir, unsigned seconds); /* 0 seconds: until the game ends */
 
+/* What the game's threads are doing, for the log: each moment counts for one of these */
+enum { STAGE_OTHER, STAGE_LOGIC, STAGE_WORLD, STAGE_MATERIAL, STAGE_VIEW, STAGE_MODELS, STAGE_DRAW, STAGE_SOUND, STAGE_INTERRUPT, STAGE_REST, STAGES };
+int rt_stage(int now);                                  /* returns the one before, to be set back */
+void rt_stage_report(uint32_t pictures);
+
 /* rt_ios.c */
 int rt_disc_open(const char *dir);                      /* the folder with sys/ and files/ */
 void rt_disc_read(uint64_t off, uint32_t addr, uint32_t size);

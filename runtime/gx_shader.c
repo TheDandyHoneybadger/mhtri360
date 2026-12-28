@@ -206,7 +206,7 @@ typedef struct {
     uint32_t samplers[8];
     V ras[2], coord[8], fog;
     V color[4], alpha[4];                             /* previous, 0, 1, 2 */
-    int wide_color[4], wide_alpha[4];
+    float low[2][4], high[2][4];                      /* what each may be, colours then alphas: 0 to 1 leaves out much code */
 } P;
 
 static int location(uint32_t reads, uint32_t bit) { return __builtin_popcount(reads & (bit - 1)); }
@@ -281,12 +281,13 @@ static V konst(P *p, int sel, int alpha)
 }
 
 typedef struct { V tex, ras, kc, ka; } In;
+static int wide(const P *p, uint32_t alpha, int r) { return p->low[alpha][r] < 0 || p->high[alpha][r] > 1; }
 static V color_input(P *p, const In *in, uint32_t sel, int narrow)
 {
     if (sel < 8) {
         int r = (int)sel >> 1;
         V v = sel & 1 ? p->alpha[r] : p->color[r];
-        if (narrow && (sel & 1 ? p->wide_alpha[r] : p->wide_color[r])) v = wrap8(v);
+        if (narrow && wide(p, sel & 1, r)) v = wrap8(v);
         return splat(v, 3);
     }
     switch (sel) {
@@ -302,7 +303,7 @@ static V color_input(P *p, const In *in, uint32_t sel, int narrow)
 }
 static V alpha_input(P *p, const In *in, uint32_t sel, int narrow)
 {
-    if (sel < 4) return narrow && p->wide_alpha[sel] ? wrap8(p->alpha[sel]) : p->alpha[sel];
+    if (sel < 4) return narrow && wide(p, 1, (int)sel) ? wrap8(p->alpha[sel]) : p->alpha[sel];
     return sel == 4 ? part(in->tex, 3) : sel == 5 ? part(in->ras, 3) : sel == 6 ? in->ka : num(0);
 }
 
@@ -344,7 +345,30 @@ static V compared(uint32_t env, V ca, V cb, V a, V b_)
     return compare(env >> 18 & 1 ? 2 : 4, x, y);
 }
 
-static V limit(uint32_t env, V v) { return env >> 19 & 1 ? clamp(v, 0, 1) : clamp(v, -1024.f / 255, 1023.f / 255); }
+/* A stage's result, v, limited to what a register holds: 0 to 1 or 11 bits. The inputs but d are from 0 to 1, so how far it
+ * may go is known, and most stages can't go out of it. d_low and d_high: d's; moves: whether anything is added to it */
+static V limit(P *p, uint32_t alpha, uint32_t env, V v, int moves, float d_low, float d_high)
+{
+    static const float biases[] = {0, 128.f / 255, -128.f / 255, 0}, scales[] = {1, 2, 4, .5f};
+    float low = d_low, high = d_high, least = env >> 19 & 1 ? 0 : -1024.f / 255, most = env >> 19 & 1 ? 1 : 1023.f / 255;
+    uint32_t to = env >> 22 & 3, bias = env >> 16 & 3;
+    if (bias == 3) high += 1;                         /* a comparison */
+    else {
+        if (moves) { if (env >> 18 & 1) low -= 1; else high += 1; }
+        low = (low + biases[bias]) * scales[env >> 20 & 3];
+        high = (high + biases[bias]) * scales[env >> 20 & 3];
+    }
+    if (low < least || high > most) { v = clamp(v, least, most); low = low < least ? least : low; high = high > most ? most : high; }
+    p->low[alpha][to] = low;
+    p->high[alpha][to] = high;
+    return v;
+}
+static float d_range(const P *p, uint32_t alpha, uint32_t sel, int high) /* of the input d */
+{
+    if (!alpha && sel < 8) { alpha = sel & 1; sel >>= 1; }
+    else if (alpha ? sel >= 4 : 1) return high && sel != (alpha ? 7u : 15u);
+    return high ? p->high[alpha][sel] : p->low[alpha][sel];
+}
 
 static uint32_t color_reads(uint32_t env) { return 1u << (env & 15) | 1u << (env >> 4 & 15) | 1u << (env >> 8 & 15) | 1u << (env >> 12 & 15); }
 static uint32_t alpha_reads(uint32_t env) { return 1u << (env >> 4 & 7) | 1u << (env >> 7 & 7) | 1u << (env >> 10 & 7) | 1u << (env >> 13 & 7); }
@@ -381,7 +405,8 @@ void gx_pixel_shader(const GxPixelKey *k, GxSpirv *out)
         V r = constant(PC_REGISTERS + i);
         p.color[i] = rgb(r);
         p.alpha[i] = part(r, 3);
-        p.wide_color[i] = p.wide_alpha[i] = k->wide >> i & 1;
+        p.low[0][i] = p.low[1][i] = k->wide >> i & 1 ? -1024.f / 255 : 0;
+        p.high[0][i] = p.high[1][i] = k->wide >> i & 1 ? 1023.f / 255 : 1;
     }
     V ind[4];
     for (uint32_t i = 0; i < k->ind_stages; i++) {
@@ -464,14 +489,14 @@ void gx_pixel_shader(const GxPixelKey *k, GxSpirv *out)
         else a = combine(ae, aa, ab, ac, ad, as[0] == 7, as[1] == 7, as[2] == 7, 0, as[3] == 7);
         last_color = (int)(ce >> 22 & 3);
         last_alpha = (int)(ae >> 22 & 3);
-        p.color[last_color] = limit(ce, c);
-        p.alpha[last_alpha] = limit(ae, a);
-        p.wide_color[last_color] = !(ce >> 19 & 1);
-        p.wide_alpha[last_alpha] = !(ae >> 19 & 1);
+        /* both read what the registers were before either is written */
+        float low = d_range(&p, 1, as[3], 0), high = d_range(&p, 1, as[3], 1);
+        p.color[last_color] = limit(&p, 0, ce, c, cs[0] != 15 || cs[1] != 15, d_range(&p, 0, cs[3], 0), d_range(&p, 0, cs[3], 1));
+        p.alpha[last_alpha] = limit(&p, 1, ae, a, as[0] != 7 || as[1] != 7, low, high);
     }
     V c = p.color[last_color], a = p.alpha[last_alpha];
-    if (p.wide_color[last_color]) c = wrap8(c);
-    if (p.wide_alpha[last_alpha]) a = wrap8(a);
+    if (wide(&p, 0, last_color)) c = wrap8(c);
+    if (wide(&p, 1, last_alpha)) a = wrap8(a);
 
     /* the alpha test: comparisons that always or never hold are settled here */
     int f0 = k->alpha_comp0, f1 = k->alpha_comp1, always = 0;
