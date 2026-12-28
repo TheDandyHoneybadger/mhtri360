@@ -156,7 +156,8 @@ class Flow:
         saving = [u for u in self.units.values() if u.private & NONVOLATILE or u.sealed or u.keep & NONVOLATILE]
         self.kept = sum(1 for u in saving if not u.sealed and not u.keep & NONVOLATILE), len(saving)
         for u in self.units.values():
-            u.local = u.own
+            # with what it only hands on: the result of a call by address, an argument that its callee looks for in the context
+            u.local = u.own | u.params | (1 << u.result if u.result is not None else 0)
             for k in u.calls:
                 u.local |= k.params | (1 << k.result if k.result is not None else 0)
 
@@ -471,7 +472,7 @@ class Flow:
             k = k.unit
             if note and live & k.may & ~k.after:
                 note(k, live & k.may)
-            first = (live & ~k.may | k.live, weak & RESULTS & ~k.may | k.weak)
+            first = (live & ~k.may | k.live, weak & ~k.may | k.weak)
         elif k.kind == "x":
             first = (EVERY, 0)
         else:
@@ -602,7 +603,7 @@ class Flow:
         if back & R1:
             back &= ~R1
         dirty = dirty & ~first & ~changed
-        recent = 0
+        recent &= ~changed      # what a callee leaves alone may still be an argument of the next call: the save helpers do
         if k is not n.to and k.result is not None:
             dirty |= 1 << k.result
             recent |= 1 << k.result

@@ -22,6 +22,11 @@ def make(seed: int, count: int = 36) -> str:
     out = [HEAD] + [f"static NO {kinds[t]} f{i}({', '.join(kinds[a] for a in args) or 'void'});" for i, (t, args) in enumerate(sig)]
     for k, (t, args) in enumerate(same):
         out.append(f"static {kinds[t]} (*const t{k}[])({', '.join(kinds[a] for a in args)}) = {{{', '.join(f'f{i * 4}' for i in range(8) if i & 1 == k)}}};")
+        out.append(f"static {kinds[t]} (*volatile p{k})({', '.join(kinds[a] for a in args)}) = f{k * 4 + 8};")
+    # functions that only hand on what another takes and returns
+    for i, (t, args) in [(f"f{i}", s) for i, s in enumerate(sig)] + [(f"p{k}", s) for k, s in enumerate(same)]:
+        out.append(f"static NO {kinds[t]} by_{i}({', '.join(f'{kinds[a]} a{k}' for k, a in enumerate(args)) or 'void'}) "
+                   f"{{ {'return ' if t != 'v' else ''}{i}({', '.join(f'a{k}' for k in range(len(args)))}); }}")
 
     for n, (t, args) in enumerate(sig):
         have = {"i": [f"a{i}" for i, a in enumerate(args) if a == "i"], "f": [f"a{i}" for i, a in enumerate(args) if a == "f"],
@@ -38,10 +43,12 @@ def make(seed: int, count: int = 36) -> str:
                 go = r.randrange(count)
                 if r.random() < .3:
                     k = 0 if kind == "i" else 1 if kind == "f" else -1
+                    if k >= 0 and r.random() < .4:
+                        return f"by_p{k}({', '.join(e(a) for a in same[k][1])})"
                     if k >= 0:
                         return f"t{k}[{e('i')} & 3]({', '.join(e(a) for a in same[k][1])})"
                 if sig[go][0] == kind:
-                    return f"f{go}({', '.join(e(a) for a in sig[go][1])})"
+                    return f"{'by_' if r.random() < .25 else ''}f{go}({', '.join(e(a) for a in sig[go][1])})"
             if kind == "i":
                 return r.choice([lambda: f"({e('i')} {r.choice('+-*^|&')} {e('i')})", lambda: f"({e('i')} >> ({e('i')} & 31))",
                                  lambda: f"(u32)((s32){e('i')} >> {r.randrange(32)})", lambda: f"(u32)((s32){e('i')} < (s32){e('i')})",

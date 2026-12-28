@@ -10,11 +10,15 @@ static u32 SMALL_READ(void) { u32 v; __asm__("lwz %0, main_value@sda21(0)" : "=r
 static u32 counter, cells[40];
 #ifdef NATIVE
 static u32 saved(u32 a, u32 b) { return main_mix(a, b) + a * 7 + b; }
+static u32 passed(u32 a, u32 b) { return main_mix(a, b); }
 #else
 __asm__(".section .text\n.type saved,@function\nsaved:\n" /* with the main program's save helpers, as the game's modules */
     "stwu 1,-0x40(1)\n mflr 0\n stw 0,0x44(1)\n addi 11,1,0x40\n bl _savegpr_28\n mr 28,3\n mr 29,4\n bl main_mix\n mulli 31,28,7\n"
     "add 3,3,31\n add 3,3,29\n li 30,0\n addi 11,1,0x40\n bl _restgpr_28\n lwz 0,0x44(1)\n mtlr 0\n addi 1,1,0x40\n blr\n.size saved,.-saved\n");
 u32 saved(u32 a, u32 b);
+__asm__(".section .text\n.type passed,@function\npassed:\n" /* hands on arguments and result without a look at them */
+    "stwu 1,-0x10(1)\n mflr 0\n stw 0,0x14(1)\n bl main_mix\n lwz 0,0x14(1)\n mtlr 0\n addi 1,1,0x10\n blr\n.size passed,.-passed\n");
+u32 passed(u32 a, u32 b);
 #endif
 u32 seeds[6] = {3, 1, 4, 1, 5, 9};
 
@@ -48,6 +52,7 @@ u32 module_run(u32 *out)
     for (s32 k = -1; k < 8; k++) out[n++] = (u32)pick(k, k * 1000 - 77, 12345 - k);
     for (u32 i = 0; i < 24; i++) out[n++] = ops[i & 3](i * 13 + 5);
     for (u32 i = 1; i < 4; i++) { u32 a = i * 5, b = n * i, x = saved(i, n); out[n] = x + a * b; n++; }
+    for (u32 i = 1; i < 4; i++) { u32 x = passed(i * 3, n); out[n] = x; n++; }
     main_value += n;
     out[n++] = counter;
     return n;

@@ -381,9 +381,9 @@ int main(void) {{
         print(f"paired singles ({host}): {len(checks)} arithmetic and {len(q)} quantized cases")
 
 
-def make_dol(d: Path, opt: str, source: str = "guest.c") -> str:
+def make_dol(d: Path, opt: str, source: str = "guest.c", *more: str) -> str:
     """Builds a source of tests/ for the guest; writes guest.dol and symbols.txt, returns the address of its results."""
-    run(PPC + "gcc", opt, *GUEST, "-no-pie", "-nostdlib", "-static", "-Wl,-Ttext=0x80004000", "-Wl,-e,guest_main", "-Wl,--build-id=none", "-o", d / "guest.elf",
+    run(PPC + "gcc", opt, *GUEST, *more, "-no-pie", "-nostdlib", "-static", "-Wl,-Ttext=0x80004000", "-Wl,-e,guest_main", "-Wl,--build-id=none", "-o", d / "guest.elf",
         ROOT / "tests" / source, "-lgcc")
     elf = (d / "guest.elf").read_bytes()
     shoff, = struct.unpack_from(">I", elf, 32)
@@ -435,9 +435,10 @@ def test_random(d: Path, seeds=range(1, 13)) -> None:
         (w / "p.c").write_text(make_program.make(seed))
         (w / "n.c").write_text('#include <stdio.h>\n#include "p.c"\nint main(void) { guest_main(); for (int i = 0; i < 64; i++) printf("%08X\\n", results[i]); }\n')
         for opt in (("-O0", "-O2", "-Os"), ("-O1", "-O2", "-O3"))[seed & 1]:
-            run(PPC + "gcc", "-w", opt, *GUEST, "-static", "-o", w / "native", w / "n.c")
+            tails = ["-fno-optimize-sibling-calls"] if seed % 3 else []     # which leaves them their own frames
+            run(PPC + "gcc", "-w", opt, *GUEST, *tails, "-static", "-o", w / "native", w / "n.c")
             want = run(*QEMU, w / "native")
-            results = make_dol(w, opt, w / "p.c")
+            results = make_dol(w, opt, w / "p.c", *tails)
             gen = w / f"gen{opt}"
             run(sys.executable, ROOT / "recomp/recomp.py", "--dol", w / "guest.dol", "--symbols", w / "symbols.txt", "--out", gen, "--per-file", 1000)
             host = "ppc" if (seed >> 1) & 1 else "x86"
@@ -467,7 +468,7 @@ def test_saves(d: Path) -> None:
         for host, (cc, emu) in HOSTS.items():
             run(*cc, *WARN, f"-I{gen}", "-o", d / "saves", *gen.glob("*.c"), *CORE, ALONE, ROOT / "tests/host.c", "-lpthread", "-lm")
             got = run(*emu, d / "saves", gen / "image.bin", results).split()
-            if [int(x, 16) for x in got[:32]] != [1] * 31 + [0]:
+            if [int(x, 16) for x in got[:34]] != [1] * 33 + [0]:
                 raise SystemExit(f"saved registers {opt} on {host}: {got[:32]}")
     print("saved registers: kept over calls, as the game's compiler saves them")
 

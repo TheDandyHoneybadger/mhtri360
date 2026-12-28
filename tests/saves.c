@@ -19,6 +19,12 @@ FN("leaf") "addi 28,28,1000\n blr\n" END("leaf")          /* one of the caller's
 FN("first") "sub 3,4,5\n blr\n" END("first")
 FN("second") "add 3,4,5\n slwi 3,3,2\n blr\n" END("second")
 FN("thunk") "lis 12,table@ha\n addi 12,12,table@l\n slwi 0,3,2\n lwzx 12,12,0\n mtctr 12\n bctr\n" END("thunk")
+/* the result of a call through a pointer, handed on by one that never names it */
+FN("relay") "stwu 1,-0x10(1)\n mflr 0\n stw 0,0x14(1)\n lis 12,table@ha\n lwz 12,table@l(12)\n mtctr 12\n bctrl\n"
+"lwz 0,0x14(1)\n mtlr 0\n addi 1,1,0x10\n blr\n" END("relay")
+/* more arguments than go as C's; the one between sets the first alone */
+FN("eight") "add 3,3,4\n add 3,3,5\n add 3,3,6\n add 3,3,7\n add 3,3,8\n slwi 9,9,4\n add 3,3,9\n slwi 10,10,8\n add 3,3,10\n blr\n" END("eight")
+FN("seven") "li 3,1\n b eight\n" END("seven")
 /* u32 outer(u32 a, u32 b, float *out): keeps pairs over a call */
 FN("outer")
 "stwu 1,-0x70(1)\n mflr 0\n stw 0,0x74(1)\n stfd 31,0x60(1)\n psq_st 31,0x68(1),0,0\n stmw 26,0x40(1)\n"
@@ -28,6 +34,7 @@ FN("outer")
 "lmw 26,0x40(1)\n psq_l 31,0x68(1),0,0\n lfd 31,0x60(1)\n lwz 0,0x74(1)\n mtlr 0\n addi 1,1,0x70\n blr\n" END("outer")
 ".section .rodata\n.align 2\ntable: .long first, second\n.section .text\n");
 u32 inner(u32 a, u32 b); u32 outer(u32 a, u32 b, float *out); u32 thunk(u32 which, u32 a, u32 b);
+u32 relay(u32 none, u32 a, u32 b); u32 seven(u32 none, u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g);
 
 static u32 plain(u32 a, u32 b)                /* what inner comes to */
 {
@@ -53,5 +60,7 @@ void guest_main(void)
         for (u32 k = 1; k <= 3; k++) want += plain(i * 40 + k, 9);
         results[n++] = outer(i * 40, 9, pair) == (want + i * 40) << 2 && p[2] == (float)(2 * i) && p[3] == (float)(2 * i) - 1.f;
     }
+    results[n++] = relay(0, 70, 8) == 62;
+    results[n++] = seven(0, 2, 3, 4, 5, 6, 7, 8) == 21 + (7 << 4) + (8 << 8);
     results[n++] = thunk(0, 50, 8) == 42 && thunk(1, 50, 8) == 232;
 }
