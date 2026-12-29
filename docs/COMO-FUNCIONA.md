@@ -43,6 +43,8 @@ Este documento é para quem quer mexer no código. Para só usar, basta o [READM
   PC, para testes e capturas. Não há renderização por software no console.
 - Desenhos seguidos que precisam do mesmo vão à GPU como um só, mesmo que o jogo tenha mexido em registradores entre eles, e
   mesmo que cada um tenha a sua matriz: cada vértice leva o número da dele. O log diz quantos se juntaram e o que separou os outros.
+  Peças rígidas (uma matriz para a peça toda) e pele (cada vértice já traz a sua) nunca vão juntas: a matriz da peça ficaria no
+  lugar de uma das da pele.
 - `runtime/g3d.c` faz com vetores o que a biblioteca de modelos do jogo faz com cada matriz: levá-la à câmera e dobrar as
   peles pelos ossos. Nas primeiras vezes, e de vez em quando, o código do jogo roda também; se algo sair diferente, o log
   mostra `[g3d]` e o do jogo volta a valer.

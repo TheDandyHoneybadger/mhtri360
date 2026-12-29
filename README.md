@@ -39,7 +39,10 @@ Tudo acontece no seu PC, com um `.bat`.
 | Jogo em rede | não funciona |
 | Som do alto-falante do Wii Remote | não funciona |
 
-A versão atual é a **v32**. Ela corrige o contorno escuro de folhas, cabelo e barras de roupa, e plantas que ao longe viravam
+A versão atual é a **v33**. Ela corrige partes de um personagem que saíam do lugar, como o antebraço do caçador esticado em pontas.
+Isso foi conferido em cenas de teste, mas ainda não no jogo.
+
+A v32 corrigiu o contorno escuro de folhas, cabelo e barras de roupa, e plantas que ao longe viravam
 pontinhos soltos. Isso foi conferido em cenas de teste no Xenia, mas ainda não no jogo.
 
 A v31 tratou de um travamento do console inteiro durante uma caçada na v28. A causa exata não foi confirmada: foram corrigidas

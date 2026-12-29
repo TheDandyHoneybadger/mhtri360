@@ -523,7 +523,7 @@ static void middle_copy(void) /* the keyboard's: it clears the depth, and no pic
 static void random_scene(uint32_t n)
 {
     static const float identity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-    int on = 1;
+    int on = 1, own = 0;
     setup();
     BP(0x40, 1 | 3 << 1 | 1 << 4);
     BP(0, 1 | 1 << 4); BP(0x28, 0x40); BP(0xC0, 0x08F8AF); BP(0xC1, 0x08F2F0);
@@ -533,6 +533,10 @@ static void random_scene(uint32_t n)
     XF(0x100A, 0x404040FF); XF(0x100E, 0x401); XF(0x603, 0xFFFFFFFF);
     for (uint32_t i = 0; i < 3; i++) XFF(0x60A + i, i == 2 ? 100 : 30);
     CP(0x71, cp[0x70]);
+    for (uint32_t at = 0; at < 30; at += 3) { /* every matrix that a vertex may ask for: none is left from the scene before */
+        for (uint32_t k = 0; k < 12; k++) XFF(4 * at + k, identity[k] + (k == 3 ? (float)(at * 5) : 0));
+        for (uint32_t k = 0; k < 9; k++) XFF(0x400 + 3 * at + k, k % 4 ? 0 : 1);
+    }
     while (n--) {
         int v[4] = {(int)(rnd() & 255), (int)(rnd() & 255), 90, 255};
         switch (rnd() % 14) {
@@ -554,9 +558,13 @@ static void random_scene(uint32_t n)
         }
         uint32_t w = 20 + rnd() % 60, c = rnd() | 0xFF, x = rnd() % 300, y = rnd() % 200;
         float z = -1 - (float)(rnd() % 90);
+        if (!(rnd() % 12)) own = !own;           /* a few where each vertex tells its matrix, as a skin's do, between stiff ones */
+        CP(0x50, 1 << 9 | 1 << 13 | (uint32_t)own);
         w8(0x80 | (rnd() & 1)); w16(4);          /* two formats that are the same */
-        vertex((float)x, (float)y, z, c, 0, 0); vertex((float)(x + w), (float)y, z, c, 1, 0);
-        vertex((float)(x + w), (float)(y + w), z, c, 1, 1); vertex((float)x, (float)(y + w), z, c, 0, 1);
+        for (uint32_t i = 0; i < 4; i++) {
+            if (own) w8(rnd() % 3 ? 0 : 3 * (rnd() % 10));
+            vertex((float)(x + (i == 1 || i == 2 ? w : 0)), (float)(y + (i > 1 ? w : 0)), z, c, i == 1 || i == 2, i > 1);
+        }
     }
 }
 static void together(void)

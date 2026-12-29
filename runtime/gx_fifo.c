@@ -1043,7 +1043,7 @@ static struct {
     GpuDraw d;
     float vs[VC_COUNT][4], ps[PC_COUNT][4];
     uint32_t matrices, piece;                /* its first */
-    int lit;
+    int lit, own;                            /* own: each vertex tells its matrix, among the rows as the Wii has them */
 } held;
 
 static void post(void) /* what is held goes to the GPU */
@@ -1101,6 +1101,9 @@ static int matrix(void)
 static int apart(void) /* why the current draws can't go with those held; -1 if they can */
 {
     if (d.program != held.d.program || batch.primitive != held.b.primitive) return CUT_PROGRAM;
+    /* A stiff part's matrix would be put over the first of a skin's, whose vertices are already made: they went away from
+     * the others, to where that part is */
+    if (held.own != (fmt->matrix_mask != 0)) return CUT_MATRICES;
     if (d.tex_mask != held.d.tex_mask || memcmp(d.tex, held.d.tex, sizeof d.tex)) return CUT_TEXTURE;
     if (memcmp(&d.z_test, &held.d.z_test, (size_t)(&d.cull + 1 - &d.z_test)) || memcmp(d.viewport, held.d.viewport, sizeof d.viewport) ||
         memcmp(d.scissor, held.d.scissor, sizeof d.scissor)) return CUT_STATE;
@@ -1173,6 +1176,7 @@ static void hold(void)
             }
             memcpy(held.ps, psc, d.ps_count * sizeof *psc);
             held.lit = lit;
+            held.own = fmt->matrix_mask != 0;
             held.piece = pieces_used;
             held.matrices = 0;
             row_ = fmt->matrix_mask ? 0 : matrix();
