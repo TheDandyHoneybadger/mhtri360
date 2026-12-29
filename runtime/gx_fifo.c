@@ -829,8 +829,27 @@ static int sheet; /* 1 + the slot whose texture is to be kept as a picture */
 static int whole; /* the next texture goes to the log, all of it */
 static uint32_t cuts[32][3], cut_count; /* parts of the next texture that the log is to show: corners, and a number */
 
+static void tell_bias(uint8_t bias, int cut, uint32_t range) /* each once: what the game's textures ask for */
+{
+    static uint32_t told[2][8];
+    if (told[cut][bias / 32] >> (bias & 31) & 1) return;
+    told[cut][bias / 32] |= 1u << (bias & 31);
+    rt_log("[gx] a texture's levels%s are moved by %d/32, from %u/16 to %u/16\n", cut ? ", with holes," : "", (int8_t)bias, (unsigned)(range & 255), (unsigned)(range >> 8));
+}
+
+/* What is drawn has holes: only an alpha that is rather high passes. The smaller levels of thin leaves and stems have
+ * less alpha than that, and only specks were left of a plant some way off. So these are taken a level finer at least. */
+static int cut_out(void)
+{
+    uint32_t v = bp[0xF3], op = v >> 22 & 3, f[2] = {v >> 16 & 7, v >> 19 & 7}, at[2] = {v & 255, v >> 8 & 255};
+    for (int i = 0; i < 2; i++)
+        if ((f[i] == 4 || f[i] == 6) && at[i] >= 64 && (op == 0 || (op == 1 && !f[1 - i]))) return 1;
+    return 0;
+}
+
 static void textures(void)
 {
+    int cut = cut_out();
     d.tex_mask = 0;
     memset(d.tex, 0, sizeof d.tex);          /* what isn't there is the same for all */
     for (int i = 0; i < 8; i++) {
@@ -862,7 +881,14 @@ static void textures(void)
                 d.tex[i].wrap_s = mode & 3;
                 d.tex[i].wrap_t = mode >> 2 & 3;
                 d.tex[i].linear = mode >> 4 & 1;
-                d.tex[i].mip = t.levels > 1 ? mode >> 5 & 3 : 0;
+                d.tex[i].min_linear = mode >> 7 & 1;
+                if (t.levels > 1) {
+                    d.tex[i].mip = mode >> 5 & 3;
+                    int bias = (int8_t)(mode >> 9);
+                    d.tex[i].bias = (int8_t)(cut && bias > -32 ? -32 : bias);
+                    d.tex[i].least = (uint8_t)((lod & 0xFF) / 16 < t.levels ? (lod & 0xFF) / 16 : t.levels - 1);
+                    tell_bias((uint8_t)bias, cut, lod & 0xFFFF);
+                }
             } else {
                 uses[i] = (GxTextureUse){NULL, 0, {1, 1}, {0, 0}};
                 if (count.refused_textures++ < 10) rt_log("[gx] no texture: %08X, %ux%u, format %u\n", t.addr, t.width, t.height, t.format);

@@ -137,11 +137,13 @@ void dev_draw(const GpuDraw *d)
     for (uint32_t i = 0; i < 8; i++) if (d->tex_mask >> i & 1) {
         GLuint t = d->tex[i].texture->id;
         GLint mag = d->tex[i].linear ? GL_LINEAR : GL_NEAREST;
-        GLint min = !d->tex[i].mip ? mag : d->tex[i].mip == 2 ? (d->tex[i].linear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR)
-                                                             : (d->tex[i].linear ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST);
+        GLint min = !d->tex[i].mip ? (d->tex[i].min_linear ? GL_LINEAR : GL_NEAREST) : d->tex[i].mip == 2 ? (d->tex[i].min_linear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR)
+                                                             : (d->tex[i].min_linear ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST);
         glTextureParameteri(t, GL_TEXTURE_MAG_FILTER, mag);
         glTextureParameteri(t, GL_TEXTURE_MIN_FILTER, min);
-        glTextureParameterf(t, GL_TEXTURE_MAX_ANISOTROPY, d->tex[i].mip && d->tex[i].linear ? 8 : 1);
+        glTextureParameterf(t, GL_TEXTURE_MAX_ANISOTROPY, d->tex[i].mip && d->tex[i].min_linear ? 8 : 1);
+        glTextureParameterf(t, GL_TEXTURE_LOD_BIAS, (float)d->tex[i].bias / 32);
+        glTextureParameteri(t, GL_TEXTURE_BASE_LEVEL, d->tex[i].least); /* whole levels, as on the console */
         glTextureParameteri(t, GL_TEXTURE_WRAP_S, (GLint)wraps[d->tex[i].wrap_s]);
         glTextureParameteri(t, GL_TEXTURE_WRAP_T, (GLint)wraps[d->tex[i].wrap_t]);
         glBindTextureUnit(2 + i, t);

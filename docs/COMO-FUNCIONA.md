@@ -54,6 +54,11 @@ Este documento é para quem quer mexer no código. Para só usar, basta o [READM
 - O Xenia compila os pipelines em outras threads e, até um ficar pronto, pula o desenho ou grava só a profundidade dele:
   cabelo e roupas transparentes. Ele só espera quando o alvo é pequeno, então, só no emulador, `gpu_xenos.c` desenha antes
   cada combinação nova de shaders e estado em um alvo de 80x16, fora da imagem.
+- Texturas com furos (folhas, cabelo, barras de roupa): no CMPR do Wii o furo guarda a cor média do bloco, e no DXT1 do Xbox
+  ele é preto, o que escurecia o contorno. `fill_holes`, em `runtime/gx_texture.c`, as guarda em RGBA enquanto há memória.
+- O jogo pede, por textura, quanto adiantar ou atrasar os níveis menores (LOD bias), e o port segue isso. O que é recortado
+  por um teste de alfa alto usa sempre pelo menos um nível mais nítido, para as plantas ao longe não virarem pontos. Isso é
+  do port, não do Wii (`cut_out`, em `runtime/gx_fifo.c`).
 
 ## Som
 

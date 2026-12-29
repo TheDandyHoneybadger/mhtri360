@@ -22,7 +22,12 @@ typedef struct {
     const float *vs_const, *ps_const;               /* vec4s: all of them for gpu_draw, the runs one after another for dev_draw */
     uint32_t run_count, ps_count;
     struct { uint8_t at, n; } runs[24];             /* the vertex shader's that it reads; the pixel shader's are the first */
-    struct { GpuTexture *texture; uint8_t wrap_s, wrap_t, linear, mip; } tex[8]; /* wrap: 0 clamp, 1 repeat, 2 mirror */
+    struct {
+        GpuTexture *texture;
+        uint8_t wrap_s, wrap_t, linear, mip;        /* wrap: 0 clamp, 1 repeat, 2 mirror; linear: near by; mip: 2 between two levels */
+        uint8_t min_linear, least;                  /* as it gets smaller; the finest level there may be */
+        int8_t bias;                                /* added to the level, in 1/32 */
+    } tex[8];
     uint32_t tex_mask;
     uint8_t z_test, z_write, z_func;                /* 0 never, 1 <, 2 ==, 3 <=, 4 >, 5 !=, 6 >=, 7 always */
     uint8_t blend, blend_src, blend_dst, subtract;  /* the GX factors, 0 to 7; destination alpha is what was written */

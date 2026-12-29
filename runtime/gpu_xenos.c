@@ -447,22 +447,25 @@ static void draw(const GpuDraw *d, int aside)           /* aside: where no pictu
         int slot = d->program->slot[i];
         if (slot < 0 || slot >= 8) continue;
         int there = d->tex_mask >> i & 1;    /* else white too: a program is never to read a slot that nobody set */
-        uint32_t key = 1u | d->tex[i].wrap_s << 1 | d->tex[i].wrap_t << 3 | d->tex[i].linear << 5 | d->tex[i].mip << 6;
+        uint32_t key = 1u | d->tex[i].wrap_s << 1 | d->tex[i].wrap_t << 3 | d->tex[i].linear << 5 | d->tex[i].mip << 6 |
+                       (uint32_t)d->tex[i].min_linear << 8 | (uint32_t)d->tex[i].least << 9 | (uint32_t)(uint8_t)d->tex[i].bias << 16;
         GpuTexture *t = there ? d->tex[i].texture : NULL;
         if (!t || !t->serial) t = blank(); /* there was no room for it: not what the slot had, which is another's */
         if (!t->serial) continue;
         if (slots[slot].serial == t->serial && slots[slot].key == key) continue;
-        static XsdkSamplerState samplers[256];
-        static uint8_t made[256];
-        if (!made[key]) {
+        static XsdkSamplerState samplers[64];
+        static uint32_t made[64];            /* the key of what is there */
+        uint32_t n = (key ^ key >> 6 ^ key >> 12 ^ key >> 18) & 63;
+        if (made[n] != key) {
             static const uint32_t wraps[] = {XSDK_ADDRESS_CLAMP, XSDK_ADDRESS_WRAP, XSDK_ADDRESS_MIRROR, XSDK_ADDRESS_CLAMP};
-            XsdkSampler s = {.mag_filter = d->tex[i].linear, .min_filter = d->tex[i].linear, .mip_filter = d->tex[i].mip == 2,
+            XsdkSampler s = {.mag_filter = d->tex[i].linear, .min_filter = d->tex[i].min_linear, .mip_filter = d->tex[i].mip == 2,
                              .address_u = wraps[d->tex[i].wrap_s], .address_v = wraps[d->tex[i].wrap_t], .level_count = d->tex[i].mip ? 0 : 1,
-                             .max_anisotropy = d->tex[i].mip && d->tex[i].linear ? 8 : 0}; /* the ground, sharp as it goes away */
-            xsdk_texture_sampler_state(&samplers[key], &s);
-            made[key] = 1;
+                             .lod_bias = (float)d->tex[i].bias / 32, .min_level = d->tex[i].least,
+                             .max_anisotropy = d->tex[i].mip && d->tex[i].min_linear ? 8 : 0}; /* the ground, sharp as it goes away */
+            xsdk_texture_sampler_state(&samplers[n], &s);
+            made[n] = key;
         }
-        xsdk_gpu_set_texture((uint32_t)slot, &t->t, &samplers[key]);
+        xsdk_gpu_set_texture((uint32_t)slot, &t->t, &samplers[n]);
         slots[slot].serial = t->serial;
         slots[slot].key = key;
     }

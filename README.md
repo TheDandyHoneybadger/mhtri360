@@ -39,10 +39,12 @@ Tudo acontece no seu PC, com um `.bat`.
 | Jogo em rede | não funciona |
 | Som do alto-falante do Wii Remote | não funciona |
 
-A versão atual é a **v31**. Ela trata de um travamento do console inteiro durante uma caçada na v28. A causa exata não foi
-confirmada: foram corrigidas as que apareceram no código. Um endereço errado do jogo não alcança mais a memória do sistema do
-console, e a GPU não recebe números inválidos. Um pedido errado do jogo é deixado de lado, e ele continua. O port não reinicia
-o console nem a GPU: se a GPU parar mesmo assim, a imagem fica parada. Isso foi testado no Xenia, mas ainda não em um Xbox 360.
+A versão atual é a **v32**. Ela corrige o contorno escuro de folhas, cabelo e barras de roupa, e plantas que ao longe viravam
+pontinhos soltos. Isso foi conferido em cenas de teste no Xenia, mas ainda não no jogo.
+
+A v31 tratou de um travamento do console inteiro durante uma caçada na v28. A causa exata não foi confirmada: foram corrigidas
+as que apareceram no código. Uma caçada na v31 rodou no Xenia sem erros; no Xbox 360 falta testar. Um pedido errado do jogo é
+deixado de lado, e ele continua. O port não reinicia o console nem a GPU: se a GPU parar mesmo assim, a imagem fica parada.
 
 O jogo não foi testado do começo ao fim: pode haver travamentos e erros visuais mais adiante.
 

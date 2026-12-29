@@ -341,7 +341,7 @@ static void textures_(void)
                 int c0 = b[0] << 8 | b[1], c1 = b[2] << 8 | b[3], i = b[4 + y % 4] >> (6 - 2 * (x % 4)) & 3;
                 for (int j = 0; j < 3; j++) {
                     int s = j == 0 ? 11 : j == 1 ? 5 : 0, m = j == 1 ? 63 : 31, a = (c0 >> s & m) * 255 / m, z = (c1 >> s & m) * 255 / m;
-                    c[j] = i == 0 ? a : i == 1 ? z : c0 > c1 ? (i == 2 ? (2 * a + z) / 3 : (a + 2 * z) / 3) : i == 2 ? (a + z) / 2 : 0;
+                    c[j] = i == 0 ? a : i == 1 ? z : c0 > c1 ? (i == 2 ? (2 * a + z) / 3 : (a + 2 * z) / 3) : (a + z) / 2; /* a hole's too */
                 }
                 c[3] = c0 <= c1 && i == 3 ? 0 : 255;
             } else for (int j = 0; j < 4; j++) c[j] = kind == GPU_R8 ? out[y * 8 + x] : out[(y * 8 + x) * 4 + j];
@@ -616,6 +616,35 @@ static void loaded_again(void) /* a texture, a copy over it, and the same textur
     }
 }
 
+static void levels(void) /* a colour for each level, 64 texels over 16 pixels: the third, unless the game asks for another */
+{
+    static const uint8_t of[7][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 0}, {0, 255, 255}, {255, 0, 255}, {255, 255, 255}};
+    static const struct { int bias; uint32_t from, to; int level; uint32_t test; } asked[] = {{0, 0, 96, 2}, {-32, 0, 96, 1}, {-64, 0, 96, 0}, {32, 0, 96, 3}, {127, 0, 96, 6}, {-128, 0, 96, 0},
+                                                                               {0, 48, 96, 3}, {-64, 16, 96, 1}, {0, 0, 16, 1}, {0, 0, 0, 0}, {-32, 160, 96, 6},
+                                                                               {0, 0, 96, 1, 128 | 6 << 16 | 7 << 19}, {0, 0, 96, 1, 200 << 8 | 7 << 16 | 4 << 19}, {-64, 0, 96, 0, 128 | 6 << 16 | 7 << 19}, {32, 0, 96, 1, 64 | 6 << 16 | 1 << 22},
+                                                                               {0, 0, 96, 2, 1 | 6 << 16 | 7 << 19}, {0, 0, 96, 2, 128 | 6 << 16 | 7 << 19 | 1 << 22}, {0, 0, 96, 2, 255 | 3 << 16 | 7 << 19}}; /* with holes: a level finer */
+    enum { AT = 0x350000 };
+    uint8_t *p = rt_mem + AT;
+    for (int l = 0; l < 7; l++) {
+        uint32_t side = 64u >> l, tiles = side > 4 ? side / 4 * (side / 4) : 1;
+        for (uint32_t i = 0; i < tiles * 64; i++) *p++ = i % 64 < 32 ? (i & 1 ? of[l][0] : 255) : of[l][i & 1 ? 2 : 1];
+    }
+    for (uint32_t i = 0; i < sizeof asked / sizeof *asked; i++) {
+        const uint8_t *c = of[asked[i].level];
+        setup();
+        BP(0x66, 0);
+        texture_map(0, AT, 64, 64, 6, 1 << 5 | ((uint32_t)asked[i].bias & 255) << 9);
+        BP(0x84, asked[i].from | asked[i].to << 8);
+        if (asked[i].test) BP(0xF3, asked[i].test);
+        BP(0, 1 | 1 << 4); BP(0x28, 0x40); BP(0xC0, 0x08FFF8); BP(0xC1, 0x08FFC0);
+        quad(400, 300, 8, 16 * 456.f / 720, -1, 0xFFFFFFFF);
+        go();
+        char what[80];
+        snprintf(what, sizeof what, "a texture's level, by %d from %u to %u, %06X", asked[i].bias, asked[i].from, asked[i].to, (unsigned)asked[i].test);
+        expect(what, 404, 305, c[0], c[1], c[2], 255, 1);
+    }
+}
+
 /* A picture kept in a file and drawn again from it, the memory it came from cleared meanwhile: gx_record.c */
 static void recorded(void)
 {
@@ -713,6 +742,7 @@ int main(int argc, char **argv)
     middle_copy();
     together();
     loaded_again();
+    levels();
     recorded();
     many_shaders();
     check("every shader was made", !gpu_failures());

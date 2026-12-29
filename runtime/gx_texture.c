@@ -76,6 +76,38 @@ int gx_texture_decode(uint32_t f, uint32_t w, uint32_t h, const uint8_t *from, c
     return one ? GPU_R8 : GPU_RGBA8;
 }
 
+/* CMPR with holes, as leaves, hair and hems have. The Wii gives a hole the colour between its block's two, so that the
+ * edge beside it keeps its colour when it is filtered; a DXT1 texture's holes are black, and so would the edges be. */
+static int holes(const uint8_t *p, uint32_t bytes)
+{
+    for (const uint8_t *end = p + bytes; p < end; p += 8) {
+        uint32_t c, i;
+        memcpy(&c, p, 4);
+        c = RT_BE(32, c);
+        if (c >> 16 > (c & 0xFFFF)) continue;
+        memcpy(&i, p + 4, 4);
+        if (i & i >> 1 & 0x55555555) return 1;
+    }
+    return 0;
+}
+static void fill_holes(uint32_t w, uint32_t h, const uint8_t *p, uint8_t *to) /* to RGBA */
+{
+    for (uint32_t ty = 0; ty < h; ty += 8)
+        for (uint32_t tx = 0; tx < w; tx += 8)
+            for (uint32_t s = 0; s < 4; s++, p += 8) {
+                uint32_t v[2] = {be16(p), be16(p + 2)}, bx = tx + 4 * (s & 1), by = ty + 4 * (s >> 1);
+                uint8_t c[4][4];
+                for (int k = 0; k < 2; k++) put(c[k], (v[k] >> 11) * 33 >> 2, (v[k] >> 5 & 63) * 65 >> 4, (v[k] & 31) * 33 >> 2, 255);
+                for (int k = 0; k < 4; k++) {
+                    uint32_t a = c[0][k], z = c[1][k];
+                    c[2][k] = (uint8_t)(v[0] > v[1] ? (2 * a + z) / 3 : (a + z) / 2);
+                    c[3][k] = (uint8_t)(v[0] > v[1] ? (a + 2 * z) / 3 : k == 3 ? 0 : (a + z) / 2);
+                }
+                for (uint32_t y = 0; y < 4 && by + y < h; y++)
+                    for (uint32_t x = 0; x < 4 && bx + x < w; x++) memcpy(to + 4 * ((by + y) * w + bx + x), c[p[4 + y] >> (6 - 2 * x) & 3], 4);
+            }
+}
+
 /* ---- the cache ---- */
 enum { SLOTS = 4096, COPIES = 24, MAX_SIDE = 1024 };
 typedef struct Entry {
@@ -185,9 +217,12 @@ int gx_texture(const GxTexture *t, GxTextureUse *use)
             e->hash = h;
             e->bytes = 0;
             e->texture = NULL;
+            int filled = t->format == 14 && held < budget / 4 * 3 && holes(from, bytes); /* eight times as big: only while there is room */
             for (uint32_t l = 0; l < t->levels; l++) {
                 uint32_t w = t->width >> l ? t->width >> l : 1, ht = t->height >> l ? t->height >> l : 1;
-                int kind = gx_texture_decode(t->format, w, ht, from, t->palette, t->palette_format, scratch);
+                int kind = GPU_RGBA8;
+                if (filled) fill_holes(w, ht, from, scratch);
+                else kind = gx_texture_decode(t->format, w, ht, from, t->palette, t->palette_format, scratch);
                 uint32_t row = kind == GPU_DXT1 ? (w + 3) / 4 * 8 : kind == GPU_R8 ? w : 4 * w;
                 if (!e->texture && !(e->texture = gpu_texture(kind, t->width, t->height, t->levels))) return 0;
                 uint32_t size = row * (kind == GPU_DXT1 ? (ht + 3) / 4 : ht);
