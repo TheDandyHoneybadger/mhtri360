@@ -19,7 +19,7 @@ static float number(const uint8_t *p, uint32_t f)
     case 1: return (int8_t)p[0];
     case 2: return (float)be(p, 2);
     case 3: return (int16_t)be(p, 2);
-    default: return rt_f32(be(p, 4));
+    default: return (be(p, 4) & 0x7F800000) == 0x7F800000 ? 0 : rt_f32(be(p, 4)); /* the GPU gets none that isn't one */
     }
 }
 static const uint8_t *at(const uint8_t **p, uint32_t mode, int array, uint32_t bytes)
@@ -84,7 +84,7 @@ int main(void)
             for (int i = 0; i < 3; i++) if (!i || mats & (i == 1 ? 0xF0 : 0x100)) want[k++] = (uint32_t)m[4 * i + 3] << 24 | m[4 * i + 2] << 16 | m[4 * i + 1] << 8 | m[4 * i];
             for (uint32_t i = 0; i < k; i++, words++) {
                 float a = rt_f32(o[words]), b = rt_f32(want[i]);
-                if (o[words] != want[i] && a != b && !(a != a && b != b)) { printf("case %d, vertex %u, word %u: %08X, not %08X\n", t, v, i, o[words], want[i]); return 1; }
+                if (o[words] != want[i] && a != b) { printf("case %d, vertex %u, word %u: %08X, not %08X\n", t, v, i, o[words], want[i]); return 1; }
             }
         }
         if (words != n * fmt->stride || o[words] != after) { printf("case %d: %u words\n", t, (unsigned)words); return 1; }

@@ -364,7 +364,9 @@ static inline __attribute__((always_inline)) void numbers(const Step *t, const u
 #else
     const int by = t->shift[0];              /* there is one count for all in SSE2 */
 #endif
-#define NUMBER(k) VecI v##k = (VecI)gather(from[k], &lanes) & there
+    /* An infinity, or what isn't a number, would come from memory that has no vertices: the GPU gets a zero for it */
+    const VecI most = {0x7F800000, 0x7F800000, 0x7F800000, 0x7F800000};
+#define NUMBER(k) VecI v##k = (VecI)gather(from[k], &lanes) & there; if (kind == FLOATS) v##k &= (v##k & most) != most
 #define FLOAT(k) VecF f##k = kind == FLOATS ? (VecF)v##k : __builtin_convertvector(kind == SIGNED ? v##k >> by : (VecI)((VecU)v##k >> by), VecF) * scale
     for (; n >= 4; n -= 4, from += 4, o += 4 * stride) {
         NUMBER(0); NUMBER(1); NUMBER(2); NUMBER(3);

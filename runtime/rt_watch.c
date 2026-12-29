@@ -6,8 +6,7 @@
  * title goes through rt_end, which first has the GPU's and the speakers' threads stop.
  *
  * A game that has stopped isn't ended, and the console never starts anew because of one: the log is told what it was
- * at, once, and it may go on when it can. A GPU that has stopped is seen to by the thread that uses it (recover in
- * gpu_xenos.c). */
+ * at, once, and it may go on when it can. */
 #include "gx.h"
 #include "rt_audio.h"
 #include <pthread.h>

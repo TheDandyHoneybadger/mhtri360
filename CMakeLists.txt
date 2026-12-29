@@ -26,7 +26,7 @@ set_source_files_properties(runtime/thp.c PROPERTIES COMPILE_OPTIONS "-ffp-contr
 if(XSDK)
 	get_filename_component(XSDK_SOURCE "${CMAKE_TOOLCHAIN_FILE}" DIRECTORY)
 	set(XSDK_SOURCE "${XSDK_SOURCE}/../src")
-	target_sources(mhtri360 PRIVATE runtime/gpu_xenos.c runtime/gpu_restart.c runtime/gpu_cache.c)
+	target_sources(mhtri360 PRIVATE runtime/gpu_xenos.c runtime/gpu_cache.c)
 	set_source_files_properties(runtime/gx_fifo.c runtime/rt_math.c runtime/g3d.c PROPERTIES COMPILE_OPTIONS "-O3;-Wno-psabi")
 	set_source_files_properties(runtime/ax_reverb.c PROPERTIES COMPILE_OPTIONS "-O3;-ftree-vectorize") # off in xsdk's compiler
 	target_compile_definitions(mhtri360 PRIVATE MHTRI360_XENON) # the toolchain has no macro of its own for the console

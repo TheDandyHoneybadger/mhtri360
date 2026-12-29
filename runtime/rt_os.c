@@ -431,6 +431,7 @@ int rt_boot(const char *dir, unsigned seconds)
     snprintf(path, sizeof path, "%s/image.bin", dir);
     rt_trap_start();
     if (!rt_init() || !rt_load_image(path)) { rt_log("[boot] can't read %s\n", path); return 1; }
+    rt_log("[boot] the game's memory is at %08X\n", (unsigned)(uintptr_t)rt_mem);
     if (!rt_disc_open(dir)) return 1;
     rt_disc_boot_info();
     rt_nand_init();

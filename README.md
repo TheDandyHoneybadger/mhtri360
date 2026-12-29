@@ -39,10 +39,10 @@ Tudo acontece no seu PC, com um `.bat`.
 | Jogo em rede | não funciona |
 | Som do alto-falante do Wii Remote | não funciona |
 
-A versão atual é a **v30**. Ela corrige o som trêmulo nas cenas pesadas e trata de um travamento do console inteiro durante
-uma caçada na v28. A causa exata desse travamento não foi confirmada: foram corrigidas as que apareceram no código. Se algo
-falhar mesmo assim, o jogo continua: ele não é encerrado, o console não reinicia, e uma GPU que parou é religada sozinha.
-Isso foi testado no Xenia, mas ainda não em um Xbox 360.
+A versão atual é a **v31**. Ela trata de um travamento do console inteiro durante uma caçada na v28. A causa exata não foi
+confirmada: foram corrigidas as que apareceram no código. Um endereço errado do jogo não alcança mais a memória do sistema do
+console, e a GPU não recebe números inválidos. Um pedido errado do jogo é deixado de lado, e ele continua. O port não reinicia
+o console nem a GPU: se a GPU parar mesmo assim, a imagem fica parada. Isso foi testado no Xenia, mas ainda não em um Xbox 360.
 
 O jogo não foi testado do começo ao fim: pode haver travamentos e erros visuais mais adiante.
 
@@ -132,7 +132,7 @@ pulado, e a conferência do save ("Wii System Memory") é feita sem a sua janela
 | "nao consegui baixar os fontes da toolchain" | a internet caiu; rode de novo |
 | O `.bat` parou em outro ponto | leia a mensagem em vermelho e rode de novo; ele continua de onde parou |
 | No Xenia, partes do personagem transparentes | atualize o Xenia; se continuar, use `async_shader_compilation = false` na configuração dele |
-| A imagem para por uns 2 a 4 segundos e volta | a GPU parou e o jogo a religou. Se um objeto sumir por um minuto, é o que a fazia parar. Fica no `default.log`, em linhas `[gpu]`; abra uma [issue](../../issues) com ele |
+| A imagem para e não volta | a GPU pode ter parado. O `default.log` diz em qual desenho, em linhas `[gpu]`; abra uma [issue](../../issues) com ele |
 | O jogo fecha, trava ou não salva | abra uma [issue](../../issues) com o `default.log` e diga a versão e onde aconteceu |
 
 Se o console nem chega a abrir o jogo, arraste o disco em cima do `tools/diagnostico.bat`: ele roda 90 segundos do jogo no

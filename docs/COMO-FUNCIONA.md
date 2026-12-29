@@ -74,10 +74,12 @@ Este documento é para quem quer mexer no código. Para só usar, basta o [READM
   as chamadas que chegariam ao fim delas são deixadas de lado: em `rt_call` e nas funções recursivas, que o recompilador
   encontra (`find_circles`, em `recomp/flow.py`).
 - Antes de cada desenho, `fit`, em `runtime/gpu_xenos.c`, confere as quantidades, o recorte e a área.
-- Se a GPU passa 2 segundos sem avançar, `recover`, no mesmo arquivo, a religa: `runtime/gpu_restart.c` reinicia só o
-  processador de comandos e os shaders dela, como a libxenon faz ao ligar o console, e envia todo o estado de novo. A tela, as
-  texturas e o jogo ficam como estavam. Se ela para de novo no mesmo desenho em menos de 20 segundos, o que usa aquele shader
-  some por um minuto. O log diz em qual desenho ela parou.
+- Números que não são números (NaN e infinito), nas constantes e nos vértices, vão para a GPU como zero.
+- Um endereço do jogo alcança 1 GB a partir de onde fica a memória dele. `rt_reserve`, em `runtime/rt_memory.h`, a põe o mais
+  baixo que consegue: em 0x40000000 esse alcance termina antes da memória do sistema do console. As pilhas das threads e os
+  registradores da GPU ainda ficam dentro dele. O log diz o lugar, em `[boot] the game's memory is at`.
+- Se a GPU se atrasa, o jogo espera por ela, sem encher a fila de comandos. Ela não é reiniciada. Depois de 5 segundos sem
+  avançar, o log diz em qual desenho ela parou.
 - O vigia, em `rt_watch.c`, só anota no log, em linhas `[watch]`, o que o jogo estava fazendo se ele passar 20 segundos parado.
 - A vibração do controle é pedida por essa thread, no máximo a cada 40 ms.
 
