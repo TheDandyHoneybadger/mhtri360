@@ -65,7 +65,6 @@ extern volatile uint32_t gpu_texture_pages;         /* of 4 KB, in use */
 extern int gpu_direct;
 /* For rt_watch.c. The commands done so far and the pictures shown; whether more are waiting */
 int gpu_steps(uint32_t *steps, uint32_t *shown);
-extern volatile uint32_t gpu_late;                  /* waits of a second for the GPU, one after another, that were in vain */
 extern volatile int gpu_emulated;                   /* an emulator: its GPU may well be late, making its own shaders */
 extern volatile int gpu_stopping;                   /* the GPU's thread is to leave whatever it waits for */
 int gpu_stop(uint32_t ms);                          /* no command goes to the GPU after this, unless it returns 0 */

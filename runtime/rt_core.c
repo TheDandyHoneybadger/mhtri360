@@ -92,8 +92,17 @@ static const RtFunc *find(uint32_t addr, uint32_t *base)
 enum { RECENT = 2048 };
 static struct { uint32_t addr; void (*fn)(Ctx *); } recent[RECENT];
 
+char *rt_stack_end;
+int rt_too_deep(Ctx *c)
+{
+    static unsigned times;
+    if (times++ < 5) rt_log("[wrong] calls too deep: this one is left out. %s\n", rt_name(c->lr));
+    return 1;
+}
+
 void rt_call(Ctx *c, uint32_t addr)
 {
+    if (RT_DEEP(c)) { c->r[3] = 0; return; }   /* past its stack the whole console would stop */
     unsigned k = (addr >> 2) % RECENT;
     if (__builtin_expect(recent[k].addr != addr || !addr, 0)) {
         uint32_t base;
@@ -193,24 +202,27 @@ void rt_stray(void)
 
 void rt_wrong_call(Ctx *c, uint32_t addr)
 {
-    static unsigned times;
-    if (!rt_running || ++times > 100000) rt_fault(c, "call to an address without a function", addr);
-    tell("a call to", addr);
+    if (rt_running) tell("a call to", addr); else rt_fault(c, "call to an address without a function", addr);
     c->r[3] = 0;
 }
 
 void rt_fault(Ctx *c, const char *what, uint32_t addr)
 {
-    rt_log("[fault] %s: %08X (lr %08X, r1 %08X, r3 %08X)\n", what, addr, c->lr, c->r[1], c->r[3]);
+    enum { PLACES = 40 };
+    static struct { const char *what; uint32_t addr, lr; } told[PLACES];
+    static unsigned n;
+    for (unsigned i = 0; i < n; i++) if (told[i].what == what && told[i].addr == addr && told[i].lr == c->lr) return;
+    if (n == PLACES) return;
+    told[n].what = what; told[n].addr = addr; told[n++].lr = c->lr;
+    rt_log("[fault] %s: %08X (lr %08X, r1 %08X, r3 %08X); the game goes on\n", what, addr, c->lr, c->r[1], c->r[3]);
     rt_log("    %s\n", rt_name(c->lr));
     rt_backtrace(c->r[1]);
-    rt_end(70);
 }
 
 void rt_unimplemented(Ctx *c, uint32_t pc, uint32_t word)
 {
-    rt_log("[fault] instruction %08X is not translated\n", word);
-    rt_fault(c, "not translated", pc);
+    (void)word;                              /* the recompiler's report has it */
+    rt_fault(c, "an instruction that isn't translated is left out", pc);
 }
 
 void rt_syscall(Ctx *c) { (void)c; } /* the SDK's `sc` only orders memory */

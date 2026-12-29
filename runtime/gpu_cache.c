@@ -139,7 +139,7 @@ void gpu_cache_add(const uint32_t *words, uint32_t n, const void *data, uint32_t
         pthread_t id;
         writing = 1;
         pthread_attr_init(&a);
-        pthread_attr_setstacksize(&a, 128 * 1024);
+        pthread_attr_setstacksize(&a, 256 * 1024);
         if (!pthread_create(&id, &a, writer, NULL)) pthread_detach(id);
     }
 }

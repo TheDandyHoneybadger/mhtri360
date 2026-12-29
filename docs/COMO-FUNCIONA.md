@@ -68,9 +68,17 @@ Este documento é para quem quer mexer no código. Para só usar, basta o [READM
 - A GPU do console lê os comandos da memória. Se o título termina enquanto outra thread ainda os escreve, ela executa lixo e
   o console inteiro trava, até sair da tomada. Por isso todo fim passa por `rt_end`, em `runtime/rt_watch.c`, que antes
   para as threads da GPU e do som.
-- A thread do vigia, no mesmo arquivo, encerra o jogo se ele passar 25 segundos parado ou 90 sem imagem. Se é a GPU que
-  para por 15 segundos, reinicia o console, porque os menus dele também precisam da GPU. Antes, escreve no log o que
-  estava sendo feito: as linhas `[watch]` e `[gpu]`, com os últimos desenhos.
+- O console nunca é reiniciado, e uma falha não encerra o jogo. O que o código do jogo pede de errado é deixado de lado e anotado no log:
+  endereços sem nada (`runtime/rt_trap.c`), chamadas a funções que não existem e instruções sem tradução (`rt_core.c`).
+- Uma pilha que transborda também trava o console inteiro. As pilhas das threads do jogo têm 2 MB, a da principal 4 MB, e
+  as chamadas que chegariam ao fim delas são deixadas de lado: em `rt_call` e nas funções recursivas, que o recompilador
+  encontra (`find_circles`, em `recomp/flow.py`).
+- Antes de cada desenho, `fit`, em `runtime/gpu_xenos.c`, confere as quantidades, o recorte e a área.
+- Se a GPU passa 2 segundos sem avançar, `recover`, no mesmo arquivo, a religa: `runtime/gpu_restart.c` reinicia só o
+  processador de comandos e os shaders dela, como a libxenon faz ao ligar o console, e envia todo o estado de novo. A tela, as
+  texturas e o jogo ficam como estavam. Se ela para de novo no mesmo desenho em menos de 20 segundos, o que usa aquele shader
+  some por um minuto. O log diz em qual desenho ela parou.
+- O vigia, em `rt_watch.c`, só anota no log, em linhas `[watch]`, o que o jogo estava fazendo se ele passar 20 segundos parado.
 - A vibração do controle é pedida por essa thread, no máximo a cada 40 ms.
 
 ## O que o log conta

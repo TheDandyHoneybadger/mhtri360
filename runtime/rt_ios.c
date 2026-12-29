@@ -647,4 +647,4 @@ void hle_IOS_IoctlAsync(Ctx *c)
     if (!later) rt_call_back(R(9), (uint32_t)v, R(10));
     R(3) = 0;
 }
-void hle_IOS_IoctlvReboot(Ctx *c) { rt_fault(c, "the game asked to start another title", R(4)); }
+void hle_IOS_IoctlvReboot(Ctx *c) { rt_fault(c, "the game asked to start another title", R(4)); rt_end(0); }

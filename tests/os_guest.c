@@ -103,6 +103,7 @@ STUB void exit_thread(void)
     wake((u32)CURTHREAD);
     select_thread();
 }
+static __attribute__((noinline)) u32 deep(u32 n) { u32 v = n ? deep(n - 1) + 1 : 0; __asm__ volatile("" : "+r"(v)); return v; }
 static u8 stacks[4][0x4000];
 static void start(int i, void (*fn)(u32), u32 arg, int prio)
 {
@@ -411,6 +412,8 @@ void guest_main(void)
     say_num("wrong ", *wrong + ((u32 (*)(u32))0x80000004)(5));
     u32 null = *(volatile u32 *)(hid2() & 0x10000000);
     (void)null;
+    u32 depth = deep(3000000);        /* far more calls than fit: those too deep are left out, and the rest return */
+    say(depth > 1000 && depth < 3000000 && deep(1000) == 1000 ? "deep\n" : "not deep\n");
 
     s32 di = IOS_Open("/dev/di", 0);
     u32 cmd[8] = {0x71000000, 0x20, 0, 0}, sum = 0;

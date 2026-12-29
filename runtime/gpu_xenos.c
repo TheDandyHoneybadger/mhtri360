@@ -4,6 +4,8 @@
 #include "gpu_cache.h"
 #include "rt_sys.h"
 #include "gpu_private.h" /* xsdk's own: xsdk_gpu_swap */
+#include "gpu_restart.h"
+#include <math.h>
 #include <stdlib.h>
 #include <xsdk/gpu.h>
 #include <xsdk/present.h>
@@ -19,6 +21,7 @@ struct GpuProgram {
     int8_t slot[8];                          /* a texture map's fetch constant */
     const struct Literal *literals[2];
     uint32_t literal_count[2], stride;
+    uint32_t stopped, left_out;              /* seconds: when the GPU last stopped at it, and until when it isn't drawn */
 };
 
 /* ---- memory ----
@@ -46,11 +49,29 @@ static int open_fronts(void)
     return 1;
 }
 
-static int gpu_wait(uint32_t f) /* a second at the most */
+/* A GPU that has stopped for good is started anew, by itself: the game goes on with the next picture. It has stopped when
+ * a second went by STOPPED times without its reaching another draw. */
+enum { STOPPED = 2 };
+static volatile uint32_t *reached;                      /* the GPU writes how far it is */
+static uint32_t late_since, late_at, late_for;          /* seconds, where it was then, and the fence that it was late for */
+static void recover(void);
+static void in_time(void) { late_since = 0; }
+static void is_late(void) /* by a second more */
 {
-    if (xsdk_gpu_wait(f, 1000) >= 0) { __atomic_store_n(&gpu_late, 0, __ATOMIC_RELAXED); return 1; }
-    rt_log("[gpu] the GPU is %u seconds behind\n", (unsigned)__atomic_add_fetch(&gpu_late, 1, __ATOMIC_RELAXED));
-    return 0;
+    uint32_t at = reached ? *reached : 0;
+    if (at != late_at) { late_at = at; late_since = 0; }
+    rt_log("[gpu] the GPU is %u seconds behind\n", (unsigned)++late_since);
+    if (late_since >= STOPPED && !gpu_emulated) recover();
+}
+static int gpu_wait(uint32_t f) /* a second at the most, but for one that has stopped */
+{
+    if (xsdk_gpu_wait(f, 1000) >= 0) {
+        if ((int32_t)(f - late_for) >= 0) in_time(); /* one from before says nothing */
+        return 1;
+    }
+    late_for = f;
+    is_late();
+    return xsdk_gpu_fence_done(f);
 }
 static void release_done(int wait)
 {
@@ -91,11 +112,12 @@ void dev_wait(uint32_t f) { while (!gpu_wait(f) && !__atomic_load_n(&gpu_stoppin
 
 /* ---- what was drawn last ----
  * The GPU writes here how far it is, every few draws. When it stops for good, the log has what came after that. */
-enum { TRAIL = 1024, EVERY = 16 };
-typedef struct { const GpuProgram *program; uint32_t indices, bytes, state, maps; int16_t at[8]; } Trail;
+enum { TRAIL = 1024, EVERY = 8, AT_ONCE = 2, SOON = 20, LEFT_OUT = 60 }; /* the last two: seconds */
+static uint32_t every = EVERY;              /* 1 once the GPU has stopped: the next time it is known where */
+static uint32_t seconds(void) { return (uint32_t)(rt_time_base() / TB_HZ) + 1; }
+typedef struct { GpuProgram *program; uint32_t indices, bytes, state, maps; int16_t at[8]; } Trail;
 static Trail trail[TRAIL];
 static uint32_t trail_at;
-static volatile uint32_t *reached;
 static void leave_trail(const GpuDraw *d)
 {
     Trail *t = &trail[trail_at++ % TRAIL];
@@ -106,7 +128,12 @@ static void leave_trail(const GpuDraw *d)
                d->color_write << 15 | d->alpha_write << 16 | d->dst_alpha_one << 17 | d->cull << 18;
     t->maps = d->tex_mask;
     for (int i = 0; i < 4; i++) { t->at[i] = (int16_t)d->viewport[i]; t->at[4 + i] = (int16_t)d->scissor[i]; }
-    if (reached && trail_at % EVERY == 0) xsdk_gpu_write_word(xsdk_gpu_address(reached), trail_at);
+    if (reached && trail_at % every == 0) xsdk_gpu_write_word(xsdk_gpu_address(reached), trail_at);
+    if (trail_at % EVERY) return;
+    for (uint32_t waited = 0; !gpu_has_room() && !__atomic_load_n(&gpu_stopping, __ATOMIC_ACQUIRE);) {
+        (void)xsdk_thread_sleep(1);
+        if (++waited % 1000 == 0) is_late();
+    }
 }
 void dev_report(void)
 {
@@ -120,6 +147,37 @@ void dev_report(void)
         rt_log("[gpu]   draw %u: program %08X, %u indices, %u bytes, state %05X, maps %02X, view %d %d %d %d, cut %d %d %d %d\n", (unsigned)from, (unsigned)(uintptr_t)t->program,
                (unsigned)t->indices, (unsigned)t->bytes, (unsigned)t->state, (unsigned)t->maps, t->at[0], t->at[1], t->at[2], t->at[3], t->at[4], t->at[5], t->at[6], t->at[7]);
     }
+}
+
+static uint32_t shadow[2][256][4];                         /* the constants the GPU has */
+static uint8_t shadow_set[2][256];
+static void recover(void)
+{
+    static uint32_t times;
+    uint32_t before = 0, after = 0, tries = 0, from = reached ? *reached : trail_at;
+    if (++times <= 20) { rt_log("[gpu] the GPU has stopped; it is started anew (%u)\n", (unsigned)times); dev_report(); }
+    /* What it was at isn't drawn again now, but it will be in the next picture. If it stops there again, soon, what has
+     * that program isn't drawn for a while: something that can't be seen is better than a game that stops all the time. */
+    uint32_t now = seconds();
+    for (uint32_t i = 0; every == 1 && i < AT_ONCE && from + i < trail_at && trail_at - from <= TRAIL; i++) {
+        GpuProgram *p = trail[(from + i) % TRAIL].program;
+        if (p->stopped && now - p->stopped < SOON && p->stopped != now) {
+            p->left_out = now + LEFT_OUT;
+            rt_log("[gpu] program %08X isn't drawn for %u seconds\n", (unsigned)(uintptr_t)p, (unsigned)LEFT_OUT);
+        }
+        p->stopped = now;
+    }
+    every = 1;
+    while (!gpu_restart(&before, &after)) {
+        if (tries++ < 5) rt_log("[gpu] it doesn't answer yet: %08X, then %08X\n", (unsigned)before, (unsigned)after);
+        if (__atomic_load_n(&gpu_stopping, __ATOMIC_ACQUIRE)) break;
+        (void)xsdk_thread_sleep(2000);
+    }
+    if (times <= 20) rt_log("[gpu] status %08X, then %08X; the game goes on\n", (unsigned)before, (unsigned)after);
+    if (reached) *reached = trail_at;
+    memset(shadow_set, 0, sizeof shadow_set);               /* it has forgotten all that it was told */
+    fresh = 1;
+    in_time();
 }
 
 /* ---- the GPU's own time ----
@@ -316,8 +374,6 @@ int dev_program(GpuProgram *p, const uint32_t *vs, uint32_t vs_words, const uint
 }
 
 /* ---- draws ---- */
-static uint32_t shadow[2][256][4];                         /* the constants the GPU has */
-static uint8_t shadow_set[2][256];
 static inline __attribute__((optimize("no-strict-aliasing"))) int same(const uint32_t *a, const float *f)
 {
     const uint32_t *b = (const uint32_t *)(const void *)f; /* as they are: whole registers, without a call for each */
@@ -474,9 +530,31 @@ static void make_pipeline(const GpuDraw *d)
     while (rt_time_base() - from < TB_HZ / 50) (void)xsdk_thread_sleep(1);
 }
 
+/* What the GPU isn't to be given: it may stop at what no game would draw */
+static int fit(const GpuDraw *d)
+{
+    static const uint8_t corners[] = {3, 2, 1};
+    if (!d->program->stride) return 0;
+    if (d->primitive > 2 || !d->index_count || d->index_count > 65535 || d->index_count % corners[d->primitive] || d->vertex_bytes < d->program->stride) return 0;
+    if (d->scissor[0] < 0 || d->scissor[1] < 0 || d->scissor[2] <= 0 || d->scissor[3] <= 0 || d->scissor[0] + d->scissor[2] > GPU_WIDTH ||
+        d->scissor[1] + d->scissor[3] > GPU_ROWS) return 0;
+    for (int i = 0; i < 6; i++) if (!(fabsf(d->viewport[i]) < 32768)) return 0; /* nor what isn't a number */
+    return d->viewport[2] > 0 && d->viewport[3] > 0;
+}
+
 void dev_draw(const GpuDraw *d)
 {
-    if (!d->program->stride) return;
+    if (d->program->left_out) {
+        if (seconds() < d->program->left_out) return;
+        d->program->left_out = 0;
+    }
+    if (!fit(d)) {
+        static uint32_t times;
+        if (d->program->stride && times++ < 10)
+            rt_log("[gpu] a draw was left out: %u, %u indices, %u bytes, view %g %g %g %g, cut %d %d %d %d\n", (unsigned)d->primitive, (unsigned)d->index_count,
+                   (unsigned)d->vertex_bytes, (double)d->viewport[0], (double)d->viewport[1], (double)d->viewport[2], (double)d->viewport[3], d->scissor[0], d->scissor[1], d->scissor[2], d->scissor[3]);
+        return;
+    }
     time_begin();
     if (fronts[0] && is_new(d)) make_pipeline(d);
     draw(d, 0);
@@ -499,10 +577,10 @@ void dev_present(uint32_t clear_argb, float clear_depth, int clear_color, int cl
         (void)gpu_wait(front_fence[n]);
         address = xsdk_gpu_address(fronts[n]);
     } else if (xsdk_present_begin(&address, 1000) < 0) {
-        rt_log("[gpu] no buffer to show a picture in for %u seconds\n", (unsigned)__atomic_add_fetch(&gpu_late, 1, __ATOMIC_RELAXED));
+        is_late();                                      /* this one is left out */
+        fresh = 1;
         return;
-    }
-    __atomic_store_n(&gpu_late, 0, __ATOMIC_RELAXED);
+    } else in_time();
     xsdk_gpu_set_depth_clear(clear_depth, 0);
     xsdk_gpu_set_resolve_clears(clear_color, clear_z);
     xsdk_gpu_resolve(address, GPU_WIDTH, GPU_HEIGHT, clear_argb);

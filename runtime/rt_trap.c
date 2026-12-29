@@ -98,7 +98,7 @@ int rt_trap_step(uint8_t *context, uint32_t w, uint32_t code)
 #include <xsdk/log.h>
 
 static uint32_t taken; /* the log's file is only one thread's at a time here; another that traps meanwhile isn't told of */
-static uint32_t trapped, told, from[32];
+static uint32_t trapped, strange, told, from[32];
 
 /* The recompiled function that has a host address, and how far in */
 static const char *place(uint32_t host, char *text, size_t size)
@@ -136,16 +136,28 @@ static void tell(const uint8_t *context, uint32_t code, uint32_t pc, uint32_t w,
     if (rt_running) xsdk_log_write("    the game's last call: %s", rt_name(rt_running->lr));
 }
 
+static int is_code(uint32_t at) { return !(at & 3) && at >= 0x82000000u && at < 0x90000000u && MmIsAddressValid((void *)(uintptr_t)at); }
+
 static int32_t handler(uint32_t *both)
 {
     const uint32_t *record = (const uint32_t *)(uintptr_t)both[0];
     uint8_t *context = (uint8_t *)(uintptr_t)both[1];
-    uint32_t code = record[0], pc = get(context + 8, 4), w = 0;
+    uint32_t code = record[0], pc = get(context + 8, 4), back = get(context + 0xC, 4), next = pc + 4, w = 0;
     uint32_t write = record[4] == 2 ? record[5] : 0, at = record[4] == 2 ? record[6] : record[4] ? record[5] : 0;
     if (code == 0x80000003) return 0; /* a breakpoint is a debugger's */
-    int code_there = !(pc & 3) && pc >= 0x82000000u && pc < 0x90000000u && MmIsAddressValid((void *)(uintptr_t)pc);
-    if (code_there) w = *(const volatile uint32_t *)(uintptr_t)pc;
-    int on = code_there && rt_trap_step(context, w, code) && __atomic_add_fetch(&trapped, 1, __ATOMIC_RELAXED) < 1000000;
+    int there = is_code(pc);
+    if (there) w = *(const volatile uint32_t *)(uintptr_t)pc;
+    int on = there && rt_trap_step(context, w, code);
+    __atomic_add_fetch(&trapped, 1, __ATOMIC_RELAXED);
+    if (!on && __atomic_add_fetch(&strange, 1, __ATOMIC_RELAXED) <= 1000) { /* anything else is left out too, unless it goes on and on */
+        if (there) on = 1;
+        else if (code == TRAP_ACCESS && is_code(back) && !MmIsAddressValid((void *)(uintptr_t)(pc & ~3u))) { /* a call to where nothing is: it answers 0 */
+            put(GPR(3), 0, 4);
+            put(GPR(3) + 4, 0, 4);
+            next = back;
+            on = 1;
+        }
+    }
     if (!__atomic_exchange_n(&taken, 1, __ATOMIC_ACQUIRE)) {
         int known = 0;
         for (uint32_t i = 0; i < told; i++) known |= from[i] == pc;
@@ -157,7 +169,7 @@ static int32_t handler(uint32_t *both)
         __atomic_store_n(&taken, 0, __ATOMIC_RELEASE);
     }
     if (!on) { (void)gpu_stop(2000); XamLoaderTerminateTitle(); return 0; } /* no command is to be half written then: see rt_watch.c */
-    put(context + 8, pc + 4, 4);
+    put(context + 8, next, 4);
     return -1;
 }
 

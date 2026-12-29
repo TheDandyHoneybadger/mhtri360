@@ -24,7 +24,11 @@ void guest___OSReschedule(Ctx *c);
 void guest___OSGetInterruptHandler(Ctx *c);
 void guest_DecrementerExceptionCallback(Ctx *c);
 
-#define HOST_STACK (1024 * 1024)
+/* What a guest thread's calls need here is several times what they need on the Wii, and a stack that runs over stops the
+ * whole console, without a word in the log. So there is plenty, and calls are left out before its last part (rt_call, and
+ * the functions that call themselves). */
+#define HOST_STACK (2 * 1024 * 1024)
+#define LAST_PART (256 * 1024)
 #define MSR_EE 0x8000u
 #define CURRENT_CONTEXT 0x800000D4u
 #define CURRENT_THREAD 0x800000E4u
@@ -36,6 +40,7 @@ typedef struct Thread {
     int ending;            /* its context was cleared: it isn't coming back */
     int stage;             /* where it was left */
     sem_t wake;
+    char *stack_end;       /* where the last part of its stack starts */
     Ctx c;
 } Thread;
 
@@ -88,7 +93,9 @@ static void wait_turn(Thread *t)
 static void *thread_main(void *arg)
 {
     Thread *t = arg;
+    t->stack_end = (char *)__builtin_frame_address(0) - HOST_STACK + LAST_PART;
     wait_turn(t);
+    rt_stack_end = t->stack_end;
     Ctx *c = &t->c;
     uint32_t k = t->context, pc = rt_r32(k + 0x198);
     for (int i = 0; i < 32; i++) {
@@ -105,6 +112,7 @@ static void *thread_main(void *arg)
     rt_call(c, pc);
     rt_call(c, ret); /* OSExitThread, which doesn't return */
     rt_fault(c, "a thread ran past its end", pc);
+    rt_end(71);
 }
 
 static void forget(uint32_t context) /* the context starts anew, or is gone */
@@ -121,6 +129,7 @@ static void switch_to(Thread *t)
     current = t;
     from->stage = rt_stage(t->stage);
     rt_running = &t->c;
+    rt_stack_end = t->stack_end;
     if (from->ending) {
         unlink_thread(from);
         sem_post(&t->wake);
@@ -149,7 +158,7 @@ void hle_OSLoadContext(Ctx *c)
         t = new_thread(k);
         pthread_attr_init(&a);
         pthread_attr_setstacksize(&a, HOST_STACK);
-        if (pthread_create(&id, &a, thread_main, t)) rt_fault(c, "no host thread for a context", k);
+        if (pthread_create(&id, &a, thread_main, t)) { rt_fault(c, "no host thread for a context", k); rt_end(72); }
         pthread_attr_destroy(&a);
         pthread_detach(id);
     }
@@ -178,7 +187,7 @@ static unsigned cb_head, cb_tail;
 void rt_call_back(uint32_t fn, uint32_t a, uint32_t b)
 {
     if (!fn) return;
-    if (cb_tail - cb_head == CALLBACKS) { rt_log("[fault] too many callbacks waiting\n"); rt_end(73); }
+    if (cb_tail - cb_head == CALLBACKS) { static int told; if (!told++) rt_log("[wrong] too many callbacks wait: the newest are left out\n"); return; }
     callbacks[cb_tail % CALLBACKS].fn = fn;
     callbacks[cb_tail % CALLBACKS].a = a;
     callbacks[cb_tail++ % CALLBACKS].b = b;
@@ -195,6 +204,7 @@ enum { DECREMENTER = -1, CALLBACK = -2 };
 
 static void interrupt(Ctx *c, int kind)
 {
+    if (RT_DEEP(c)) return;                  /* it waits */
     Ctx saved = *c;
     Thread *self = current;
     uint32_t outer = self->interrupted, context = rt_r32(CURRENT_CONTEXT);
@@ -405,6 +415,7 @@ static _Noreturn void quit(void)
 static void *first_thread(void *arg)
 {
     Thread *t = arg;
+    rt_stack_end = t->stack_end = (char *)__builtin_frame_address(0) - 2 * HOST_STACK + LAST_PART;
     t->c.r[1] = 0x816FFFF0u; /* the game sets its own stack at once */
     t->c.msr = 0x2032;       /* interrupts off, as the console's loader leaves them */
     rt_call(&t->c, rt_entry);
@@ -429,7 +440,7 @@ int rt_boot(const char *dir, unsigned seconds)
     current = new_thread(0);
     rt_running = &current->c;
     pthread_attr_init(&a);
-    pthread_attr_setstacksize(&a, 4 * HOST_STACK);
+    pthread_attr_setstacksize(&a, 2 * HOST_STACK);
     if (pthread_create(&id, &a, first_thread, current)) return 1;
     pthread_detach(id);
     if (!pthread_create(&id, NULL, look, NULL)) pthread_detach(id);

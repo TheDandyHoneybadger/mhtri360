@@ -1,11 +1,7 @@
-/* The watch: a game that goes on is left alone, one that has stopped is ended, and a GPU that has starts the console anew. */
+/* The watch: a game that has stopped is told of, once each time, and never ended. */
 #include "../runtime/rt_watch.c"
 #include <stdarg.h>
-#include <sys/wait.h>
-#include <unistd.h>
 uint32_t rt_retraces;
-volatile uint32_t gpu_late;
-volatile int gpu_emulated;
 static volatile uint32_t steps, shown;
 static volatile int waiting;
 uint64_t rt_time_base(void)
@@ -16,39 +12,32 @@ uint64_t rt_time_base(void)
 }
 void rt_log(const char *f, ...) { (void)f; }
 int gpu_steps(uint32_t *s, uint32_t *p) { *s = steps; *p = shown; return waiting; }
-void gpu_report(void) {}
+static volatile int told;
+void gpu_report(void) { told++; }
 void rt_state_report(void) {}
 int rt_files_busy(void) { return 0; }
 
-/* What stops after a second: 0 nothing, 1 the game, 2 the GPU with work left, 3 the pictures, 4 the GPU with none left */
-static int run(int what)
+/* Four seconds, a watch's 80, in which it stands still for a while: how often that was told of */
+static int run(int from, int to, int still_to_come)
 {
-    pid_t id = fork();
-    if (!id) {
-        rt_watch_start();
-        for (int i = 0; i < 400; i++) { /* four seconds, a watch's 80 */
-            int stop = i > 100;
-            if (!(stop && what == 1)) rt_retraces++;
-            if (!(stop && (what == 2 || what == 4))) steps++;
-            if (!(stop && what == 3)) shown++;
-            waiting = what != 4;
-            rest(10);
-        }
-        _exit(0);
+    told = 0;
+    for (int i = 0; i < 400; i++) {
+        if (i < from || i >= to) rt_retraces++;
+        steps++;
+        if (!still_to_come) shown++;
+        rest(10);
     }
-    int status;
-    waitpid(id, &status, 0);
-    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    return told;
 }
 int main(void)
 {
-    static const int want[] = {0, 74, 75, 0, 0};
+    static const int cases[][4] = {{0, 0, 1, 0}, {0, 0, 0, 0}, {100, 150, 0, 0}, {100, 250, 0, 1}, {100, 400, 0, 1}}; /* 0.5 s is half of its patience */
     setenv("MHTRI360_WATCH", "20", 1);
+    waiting = 1;
+    rt_watch_start();
     for (int i = 0; i < 5; i++) {
-        int got = run(i);
-        if (got != want[i]) { printf("the watch, case %d: %d\n", i, got); return 1; }
+        int got = run(cases[i][0], cases[i][1], cases[i][2]);
+        if (got != cases[i][3]) { printf("the watch, case %d: told of %d times\n", i, got); return 1; }
     }
-    setenv("MHTRI360_WATCH", "60", 1); /* pictures are given longer */
-    if (run(3) != 74) { printf("the watch leaves a black screen\n"); return 1; }
-    return 0;
+    return rt_stops == 2 ? 0 : 1;
 }

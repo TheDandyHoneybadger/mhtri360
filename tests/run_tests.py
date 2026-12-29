@@ -552,6 +552,7 @@ samples
 remote 1024
 locked cache
 wrong 0
+deep
 read 1
 arg 42
 sum {sum}
@@ -641,7 +642,7 @@ def test_system(d: Path, rng: random.Random) -> None:
         if host == "x86" and (not sound.exists() or max(sound.read_bytes()[45:4000:2]) != 75):  # the triangle's top, 19200
             raise SystemExit("the guest's sound didn't reach som.wav")
         got = "".join(x + "\n" for x in out.splitlines() if not x.startswith(("[", "    ")))
-        if got != want or "[wrong] a write at 4C000074" not in out:
+        if got != want or "[wrong] a write at 4C000074" not in out or "[wrong] calls too deep" not in out:
             raise SystemExit(f"system on {host} differs; the log:\n{out}\nwanted:\n{want}")
         print(f"system ({host}): threads, sleep, retraces, disc and NAND, DSP, pad")
 
@@ -748,7 +749,7 @@ def test_sound(d: Path) -> None:
         if host == "x86":
             run(*cc, "-std=gnu17", *WARN, "-o", d / "watch", ROOT / "tests/watch_test.c", "-lpthread")
             run(d / "watch")
-            print("watch: ends a game that stopped, and leaves one that goes on")
+            print("watch: tells of a game that has stopped, and ends none")
         for flags in ([], ["-maltivec", "-mabi=altivec"]) if host == "ppc" else ([],):
             exe = d / f"reverb_{host}{len(flags)}"
             run(*cc, "-std=gnu17", "-ffp-contract=off", *WARN, "-O3", *flags, "-Wno-psabi", "-o", exe, ROOT / "tests/reverb_test.c",

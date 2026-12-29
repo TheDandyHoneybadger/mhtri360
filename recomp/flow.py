@@ -96,6 +96,7 @@ class Unit:
         self.kept_lr: set[int] = set()
         self.dropped: dict[int, int] = {}
         self.uses_lr = self.loops = self.small = False
+        self.again = False          # it calls itself, or what calls it
         self.hardware = 0           # the general registers that may hold a hardware register's address
         self.stamp = 0
 
@@ -162,6 +163,7 @@ class Flow:
         self.find_live()
         for u in self.units.values():
             self.convention(u)
+        self.find_circles()
         for u in self.units.values():
             # small enough to be written out where it is called: what is left of it is less than the call
             u.small = (len(u.insns) <= SMALL and not u.loops and p.names[u.start] not in p.native and not u.uses_lr and u.order[0] == u.entry
@@ -518,6 +520,43 @@ class Flow:
                 out.append((len(seen) - 1, f"{self.p.names[u.start]}: {len(seen) - 1} others, {regs[:120]}"))
         return [s for n, s in sorted(out, key=lambda x: -x[0])[:most] if n]
 
+    def find_circles(self) -> None:
+        """The functions that may call themselves: any depth of calls goes through one of them, or through rt_call."""
+        def calls(u):
+            return iter({n.to.unit for n in u.insns.values() if n.kind in ("call", "tail") and n.to.kind == "u"})
+
+        at, low, held, on = {}, {}, [], set()
+        for first in self.units.values():
+            if first in at:
+                continue
+            at[first] = low[first] = len(at)
+            held.append(first)
+            on.add(first)
+            path = [(first, calls(first))]
+            while path:
+                u, rest = path[-1]
+                k = next(rest, None)
+                if k is None:
+                    path.pop()
+                    if path:
+                        low[path[-1][0]] = min(low[path[-1][0]], low[u])
+                    if low[u] == at[u]:
+                        ring = held[held.index(u):] if held[-1] is not u else [u]
+                        del held[-len(ring):]
+                        on.difference_update(ring)
+                        if len(ring) > 1:
+                            for k in ring:
+                                k.again = True
+                elif k is u:
+                    u.again = True
+                elif k not in at:
+                    at[k] = low[k] = len(at)
+                    held.append(k)
+                    on.add(k)
+                    path.append((k, calls(k)))
+                elif k in on:
+                    low[u] = min(low[u], at[k])
+
     # ---- what a function may change ----
     def find_written(self) -> None:
         for u in self.units.values():
@@ -787,6 +826,8 @@ class Flow:
         if text := self.native(u):
             return text
         out = [f"/* {p.names[start]}{f' + 0x{u.entry - start:X}' if u.entry != start else ''} */", self.head(u), "{"]
+        if u.again:
+            out.append(f"    if (RT_DEEP(c)) return{'' if u.result is None else ' 0'};")
         out.append("    Ctx l;")
         if p.minus:
             out.append(f"    uint32_t m = rt_modules[{p.index}].base; (void)m;")

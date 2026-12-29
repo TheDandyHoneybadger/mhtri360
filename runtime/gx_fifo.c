@@ -545,7 +545,7 @@ static int start_jobs(int threads)
         pthread_t id;
         Scratch *s = aligned_alloc(16, (sizeof *s + 15) & ~15u);
         pthread_attr_init(&a);
-        pthread_attr_setstacksize(&a, 128 * 1024);
+        pthread_attr_setstacksize(&a, 256 * 1024);
         if (s && !pthread_create(&id, &a, worker, s)) { pthread_detach(id); workers++; }
     }
     return 1;

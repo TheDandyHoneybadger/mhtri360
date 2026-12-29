@@ -33,7 +33,6 @@ static volatile uint32_t *memory;
 static uint32_t block, block_at, fence[BLOCKS];
 static volatile int ready[BLOCKS];
 static volatile uint32_t failures;
-volatile uint32_t gpu_late;
 volatile int gpu_stopping, gpu_emulated;
 static volatile int stopped;
 static volatile uint32_t doing;              /* the command that the GPU's thread is at */
@@ -309,7 +308,7 @@ void gpu_report(void)
 {
     static const char *const names[] = {"nothing", "a texture", "a texture's texels", "a texture to free", "a program", "a texture for copies", "a draw", "a copy", "a picture to show", "the end of a block", "a block to wait for"};
     uint32_t op = LOAD(doing);
-    rt_log("[gpu] picture %u of %u; %u of %u bytes of commands; at %s; %u s late\n", (unsigned)LOAD(pictures), (unsigned)pictures_sent, (unsigned)LOAD(done),
-           (unsigned)LOAD(shown), op < sizeof names / sizeof *names ? names[op] : "?", (unsigned)LOAD(gpu_late));
+    rt_log("[gpu] picture %u of %u; %u of %u bytes of commands; at %s\n", (unsigned)LOAD(pictures), (unsigned)pictures_sent, (unsigned)LOAD(done),
+           (unsigned)LOAD(shown), op < sizeof names / sizeof *names ? names[op] : "?");
     dev_report();
 }

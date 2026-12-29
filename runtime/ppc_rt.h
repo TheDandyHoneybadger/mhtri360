@@ -69,10 +69,13 @@ static inline double rt_sqrtf(double x) { return (double)(float)rt_sqrt(x); }
 int rt_load_image(const char *path);
 void rt_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
 void rt_call(Ctx *c, uint32_t addr);
-_Noreturn void rt_fault(Ctx *c, const char *what, uint32_t addr);
+void rt_fault(Ctx *c, const char *what, uint32_t addr);  /* logs it; the game goes on */
+extern char *rt_stack_end;                  /* where the running guest thread's host stack is nearly at its end */
+int rt_too_deep(Ctx *c);                    /* logs it; 1 */
+#define RT_DEEP(c) (__builtin_expect((char *)__builtin_frame_address(0) < rt_stack_end, 0) && rt_too_deep(c))
 void rt_wrong_call(Ctx *c, uint32_t addr);  /* logs it, and answers 0 */
 extern Ctx *rt_running;
-_Noreturn void rt_unimplemented(Ctx *c, uint32_t pc, uint32_t word);
+void rt_unimplemented(Ctx *c, uint32_t pc, uint32_t word);
 void rt_syscall(Ctx *c);
 uint32_t rt_mfspr(Ctx *c, int n);
 void rt_mtspr(Ctx *c, int n, uint32_t v);
