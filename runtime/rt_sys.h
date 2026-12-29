@@ -12,6 +12,7 @@ int rt_dec_due(void);          /* takes the decrementer's interrupt, once each t
 int rt_vi_due(void);           /* a retrace has begun and the game wants its interrupt */
 int rt_token_due(void);        /* the GPU reached a token the game wants to hear of; its register has it */
 int rt_ai_due(void);           /* the audio output wants its next buffer */
+extern int rt_sound_inside;    /* handlers of the sound's interrupts that are not over */
 int rt_dsp_due(void);          /* the DSP has sent a mail with an interrupt */
 uint8_t *rt_cache_ptr(uint32_t addr, uint32_t size); /* in the locked cache, or NULL */
 extern uint32_t rt_retraces;

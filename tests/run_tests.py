@@ -529,6 +529,8 @@ mixed 2
 left 19200
 right 9600
 audio
+in step
+lost 0
 picture
 copied 139072
 size 80060

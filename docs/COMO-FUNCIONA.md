@@ -69,6 +69,8 @@ Este documento é para quem quer mexer no código. Para só usar, basta o [READM
   O eco (`runtime/ax_reverb.c`) roda nesse mesmo núcleo, e não no tempo do jogo.
 - Em cenas pesadas o jogo se atrasa e depois pede vários blocos de som seguidos. `rt_hw.c` só começa um bloco quando a lista
   do seguinte terminou; antes disso a biblioteca pulava uma mixagem e repetia o bloco anterior, o que soava como um tremor.
+  Também espera o jogo acabar o trabalho dele para o bloco anterior, que ele faz com as interrupções ligadas; nesse meio-tempo o
+  port não descansa a CPU (`rt_os.c`), senão o trabalho não acabaria a tempo.
 
 ## Quando algo para
 

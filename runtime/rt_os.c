@@ -201,6 +201,9 @@ int rt_call_waits(uint32_t fn)
 
 /* kind: a hardware interrupt's number, or one of these */
 enum { DECREMENTER = -1, CALLBACK = -2 };
+/* How many handlers are not over: one may turn the interrupts on, and others come inside it. The game's sound driver
+ * does. No thread is switched meanwhile, so one count is for all of them. */
+static int inside;
 
 static void interrupt(Ctx *c, int kind)
 {
@@ -226,9 +229,14 @@ static void interrupt(Ctx *c, int kind)
         if (!idle) guest_OSEnableScheduler(c); /* it does the same around the alarm's handler, and reschedules */
         c->r[3] = 8;
         c->r[4] = context;
+        inside += idle;                      /* otherwise it may go to another thread from in there */
         guest_DecrementerExceptionCallback(c);
+        inside -= idle;
         if (idle) guest_OSEnableScheduler(c);
     } else {
+        int sound = kind == INT_DSP || kind == INT_AI_DMA;
+        inside++;
+        rt_sound_inside += sound;
         if (kind == CALLBACK) {
             unsigned i = cb_head++ % CALLBACKS;
             c->r[3] = callbacks[i].a;
@@ -239,6 +247,8 @@ static void interrupt(Ctx *c, int kind)
             c->r[4] = context;
             rt_call(c, handler);
         }
+        inside--;
+        rt_sound_inside -= sound;
         rt_w32(CURRENT_CONTEXT, context);
         guest_OSEnableScheduler(c);
         if (!idle) guest___OSReschedule(c);
@@ -327,7 +337,8 @@ void rt_poll(Ctx *c)
     else if (rt_ai_due()) interrupt(c, INT_AI_DMA);
     else if (rt_vi_due()) interrupt(c, INT_VI);
     else any = 0;
-    if (!any && !rt_r32(CURRENT_THREAD) && rt_r32(CURRENT_CONTEXT)) { /* idle: leave the CPU to the host */
+    /* Idle: leave the CPU to the host. Not in the middle of a handler: the sound driver's took a hundred such rests */
+    if (!any && !inside && !rt_r32(CURRENT_THREAD) && rt_r32(CURRENT_CONTEXT)) {
         static uint32_t since;
         struct timespec t = {0, 200000};
         uint64_t from = rt_time_base();

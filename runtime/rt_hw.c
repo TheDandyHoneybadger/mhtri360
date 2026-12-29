@@ -138,7 +138,10 @@ int rt_dsp_due(void)
 /* The output takes a block of sound every 3 ms, and as it begins the game has the next one mixed. A Wii is never late
  * for that. Here the game's thread may be, by some 20 ms in a scene with much to do, and then the blocks it owes are taken
  * one right after another. They must not go before the list for the next one is done: the game's library would leave a
- * mix out and the block before be heard again, which sounds like a tremor. The speakers' queue bridges the time. */
+ * mix out and the block before be heard again, which sounds like a tremor. Nor inside the game's work for the block
+ * before, which it does with the interrupts on: the SDK does nothing then, and crackles were heard with many voices. The
+ * speakers' queue bridges the time. */
+int rt_sound_inside;                 /* rt_os.c counts them */
 enum { OWED = 32, PATIENCE = TB_HZ / 25 }; /* blocks to catch up with; and how long to wait for a list, should one get lost */
 int rt_ai_due(void)
 {
@@ -147,7 +150,7 @@ int rt_ai_due(void)
     if (!(len & 0x8000) || !period) { next_ai = 0; return 0; }
     if (!next_ai) next_ai = now;
     if (now < next_ai || !(get(0, DSP_CSR, 2) & 0x10)) return 0;
-    if (list_out && now - list_out < PATIENCE) return 0;
+    if (rt_sound_inside || (list_out && now - list_out < PATIENCE)) return 0;
     next_ai = now - next_ai > OWED * period ? now + period : next_ai + period;
     put(0, DSP_CSR, get(0, DSP_CSR, 2) | 0x08, 2);
     audio_play(get(0, AI_ADDR, 4), (len & 0x7FFF) * 32); /* the block that starts now; the interrupt asks for the next one */

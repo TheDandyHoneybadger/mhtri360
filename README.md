@@ -39,8 +39,11 @@ Tudo acontece no seu PC, com um `.bat`.
 | Jogo em rede | não funciona |
 | Som do alto-falante do Wii Remote | não funciona |
 
-A versão atual é a **v33**. Ela corrige partes de um personagem que saíam do lugar, como o antebraço do caçador esticado em pontas.
-Isso foi conferido em cenas de teste, mas ainda não no jogo.
+A versão atual é a **v34**. Ela corrige chiados e estalos no som quando muita coisa toca ao mesmo tempo, como em combate: blocos
+de som se perdiam e o anterior tocava de novo. Isso foi conferido em teste, mas ainda não no jogo.
+
+A v33 corrigiu partes de um personagem que saíam do lugar, como o antebraço do caçador esticado em pontas. Isso foi conferido em
+cenas de teste.
 
 A v32 corrigiu o contorno escuro de folhas, cabelo e barras de roupa, e plantas que ao longe viravam
 pontinhos soltos. Isso foi conferido em cenas de teste no Xenia, mas ainda não no jogo.

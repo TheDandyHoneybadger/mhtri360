@@ -117,17 +117,36 @@ static void start(int i, void (*fn)(u32), u32 arg, int prio)
 static volatile u32 retraces, alarms;
 static void retrace(u32 n, u32 ctx) { (void)ctx; if (n == 24) { VI(0x30) &= 0x7FFF; retraces++; wake(1); } }
 #define DSP(o) (*(volatile u16 *)(0xCC005000 + (o)))
-static volatile u32 mails, last_mail, buffers;
+static volatile u32 mails, last_mail, buffers, list_done;
 static void dsp(u32 n, u32 ctx)
 {
     (void)n; (void)ctx;
     DSP(0xA) = (u16)((DSP(0xA) & ~0x28) | 0x80);
     while (!(DSP(4) & 0x8000)) {}
     last_mail = (u32)DSP(4) << 16; last_mail |= DSP(6);
+    if (last_mail == 0xDCD10002) list_done = 1;
     mails++; wake(4);
 }
-static void audio(u32 n, u32 ctx) { (void)n; (void)ctx; DSP(0xA) = (u16)((DSP(0xA) & ~0xA0) | 8); buffers++; wake(5); }
 static void send(u32 m) { DSP(0) = (u16)(m >> 16); DSP(2) = (u16)m; while (DSP(0) & 0x8000) {} }
+/* As the SDK's handler and the game's sound driver: a block has the next one mixed, with the interrupts on for the
+ * driver's own work. One that comes before it is over, or before the list is done, is lost: the block before is heard again */
+static volatile u32 a_list, in_driver, lost, work_;
+static void audio(u32 n, u32 ctx)
+{
+    (void)n; (void)ctx;
+    DSP(0xA) = (u16)((DSP(0xA) & ~0xA0) | 8);
+    buffers++;
+    if (a_list && (in_driver || !list_done)) lost++;
+    else if (a_list) {
+        in_driver = 1; list_done = 0;
+        send(0xBABE0000 | 32); send(a_list);
+        set_msr(msr() | 0x8000);
+        for (int i = 0; i < 2400; i++) work_ += (u32)i;
+        set_msr(msr() & ~0x8000u);
+        in_driver = 0;
+    }
+    wake(5);
+}
 #define FIFO8 (*(volatile u8 *)0xCC008000)
 #define FIFO16 (*(volatile u16 *)0xCC008000)
 #define FIFO32 (*(volatile u32 *)0xCC008000)
@@ -336,6 +355,20 @@ void guest_main(void)
     DSP(0x36) = 0;
     ms = (u32)((now() - t) / 60750);
     say(ms >= 55 && ms < 200 ? "audio\n" : "audio out of step\n");
+    a_list = (u32)list; list_done = 1; buffers = 0;
+    t = now();
+    DSP(0x36) = 0x8000 | 12;
+    while (buffers < 60) {            /* late now and then, by a few blocks, and resting between */
+        u64 late = now();
+        while (now() - late < 60750 * 12) {}
+        for (u32 until = buffers + 10; buffers < until;) wait_for(5);
+    }
+    DSP(0x36) = 0;
+    while (!list_done) wait_for(4);
+    a_list = 0;
+    ms = (u32)((now() - t) / 60750);
+    say(ms >= 150 && ms < 400 ? "in step\n" : "out of step\n");
+    say_num("lost ", lost);
     set_msr(k);
 
     k = off();
