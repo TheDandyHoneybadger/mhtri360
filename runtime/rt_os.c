@@ -69,7 +69,7 @@ static Thread *find(uint32_t context)
 static Thread *new_thread(uint32_t context)
 {
     Thread *t = calloc(1, sizeof *t);
-    if (!t || sem_init(&t->wake, 0, 0)) { rt_log("[fault] no memory for a thread\n"); exit(72); }
+    if (!t || sem_init(&t->wake, 0, 0)) { rt_log("[fault] no memory for a thread\n"); rt_end(72); }
     t->context = context;
     t->next = threads;
     return threads = t;
@@ -171,17 +171,23 @@ void hle_OSSwitchFiber(Ctx *c) { on_stack(c, c->r[3], c->r[4]); }
 void hle_OSSwitchFiberEx(Ctx *c) { on_stack(c, c->r[7], c->r[8]); }
 
 /* ---- interrupts ---- */
-enum { CALLBACKS = 256 };
+enum { CALLBACKS = 1024 };
 static struct { uint32_t fn, a, b; } callbacks[CALLBACKS];
 static unsigned cb_head, cb_tail;
 
 void rt_call_back(uint32_t fn, uint32_t a, uint32_t b)
 {
     if (!fn) return;
-    if (cb_tail - cb_head == CALLBACKS) { rt_log("[fault] too many callbacks waiting\n"); exit(73); }
+    if (cb_tail - cb_head == CALLBACKS) { rt_log("[fault] too many callbacks waiting\n"); rt_end(73); }
     callbacks[cb_tail % CALLBACKS].fn = fn;
     callbacks[cb_tail % CALLBACKS].a = a;
     callbacks[cb_tail++ % CALLBACKS].b = b;
+}
+
+int rt_call_waits(uint32_t fn)
+{
+    for (unsigned i = cb_head; i != cb_tail; i++) if (callbacks[i % CALLBACKS].fn == fn) return 1;
+    return 0;
 }
 
 /* kind: a hardware interrupt's number, or one of these */
@@ -373,7 +379,7 @@ void hle___write_console(Ctx *c) { print(c->r[4], rt_r32(c->r[5])); c->r[3] = 0;
 void hle_WriteUARTN(Ctx *c) { print(c->r[3], c->r[4]); c->r[3] = 0; }
 
 /* What every guest thread is doing: read while they run, so a snapshot may be a little torn */
-static void report(void)
+void rt_state_report(void)
 {
     gx_report();
     audio_report();
@@ -393,11 +399,7 @@ void hle_RSONotifyModuleLoaded(Ctx *c) { rt_module_loaded(c->r[3]); }
 static _Noreturn void quit(void)
 {
     game_report();
-#ifndef MHTRI360_XENON
-    fflush(NULL);
-    _Exit(0); /* the renderer is still drawing: nothing may be taken down under it */
-#endif
-    exit(0);
+    rt_end(0);
 }
 
 static void *first_thread(void *arg)
@@ -422,6 +424,7 @@ int rt_boot(const char *dir, unsigned seconds)
     rt_disc_boot_info();
     rt_nand_init();
     gx_start();
+    rt_watch_start();
     rt_log("[boot] %u functions, entry %08X\n", (unsigned)rt_func_count, rt_entry);
     current = new_thread(0);
     rt_running = &current->c;
@@ -433,7 +436,7 @@ int rt_boot(const char *dir, unsigned seconds)
     for (unsigned s = 1;; s++) { /* reports go to the log early, and when a test ends */
         struct timespec t = {1, 0};
         nanosleep(&t, NULL);
-        if (s == 30 || s == seconds) report();
+        if (s == 30 || s == seconds) rt_state_report();
         if (s == seconds) quit();
     }
 }

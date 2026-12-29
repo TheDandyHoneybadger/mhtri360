@@ -19,6 +19,7 @@ void rt_io_write_float(uint32_t a, double v, int size)
 /* Without the system layer (the recompiler's tests) there is nothing to poll */
 __attribute__((weak)) void rt_poll(Ctx *c) { (void)c; rt_poll_count = RT_POLL_EVERY; }
 __attribute__((weak)) void rt_profile_report(void) {}
+__attribute__((weak)) _Noreturn void rt_end(int status) { exit(status); }
 
 void rt_log(const char *format, ...)
 {
@@ -203,7 +204,7 @@ void rt_fault(Ctx *c, const char *what, uint32_t addr)
     rt_log("[fault] %s: %08X (lr %08X, r1 %08X, r3 %08X)\n", what, addr, c->lr, c->r[1], c->r[3]);
     rt_log("    %s\n", rt_name(c->lr));
     rt_backtrace(c->r[1]);
-    exit(70);
+    rt_end(70);
 }
 
 void rt_unimplemented(Ctx *c, uint32_t pc, uint32_t word)

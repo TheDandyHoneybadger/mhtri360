@@ -55,6 +55,7 @@ static void *mixer(void *arg)
     (void)arg;
 #ifdef MHTRI360_XENON
     (void)xsdk_thread_move(4); /* the third core: the game has the first and the renderer the second */
+    (void)xsdk_thread_set_priority(XSDK_CURRENT_THREAD, 2, NULL); /* before the GPU's thread there, which can be busy for 14 ms */
 #endif
     for (;;) {
         pthread_mutex_lock(&lock);
@@ -128,6 +129,7 @@ enum { QUEUE = 8192, AHEAD = 1536 };   /* stereo samples; 48 ms kept ready */
 static int16_t queue[QUEUE][2];
 static uint32_t in, out;
 static volatile uint32_t reopened;
+static volatile int silence;           /* 1: the speakers are to be given back; 2: they were */
 
 static void *speakers(void *arg)
 {
@@ -139,8 +141,14 @@ static void *speakers(void *arg)
     (void)xsdk_thread_set_priority(XSDK_CURRENT_THREAD, 2, NULL); /* the renderer's work there can wait */
     NTSTATUS s = xsdk_audio_open(0);
     if (s < 0) { rt_log("[sound] can't open the speakers: %08X\n", (unsigned)s); return NULL; }
+    int usual = 0;                     /* how far the queue is from AHEAD, over a second or so, times 256 */
     for (;;) {
         float *f;
+        if (LOAD(silence)) {
+            (void)xsdk_audio_close();
+            STORE(silence, 2);
+            for (;;) (void)xsdk_thread_sleep(1000);
+        }
         s = xsdk_audio_next_frame(500, &f);
         if (s < 0) {                   /* a piece lasts 5 ms: nobody takes them any more, as Xenia after some minutes */
             (void)xsdk_audio_close();
@@ -155,8 +163,10 @@ static void *speakers(void *arg)
         uint32_t rd = out, have = LOAD(in) - rd;
         if (filling && have >= AHEAD) filling = 0;
         /* Two samples in for three out, up to 1.5% faster or slower to keep the queue where it should be: the two clocks
-         * differ, by 0.6% in Xenia */
-        int off = ((int)have - AHEAD) / 3;
+         * differ, by 0.6% in Xenia. The game's blocks come in bursts, a picture's at a time: to follow each would be heard
+         * as a tremor of the pitch */
+        if (filling) usual = 0; else usual += ((int)have - AHEAD) - usual / 256;
+        int off = usual / 256 / 3;
         uint32_t step = (uint32_t)(43691 + (off > 655 ? 655 : off < -655 ? -655 : off));
         for (int i = 0; i < XSDK_AUDIO_FRAME_SAMPLES && !filling; i++) {
             if (have <= (uint32_t)back + 1) { filling = 1; gaps++; break; }
@@ -185,7 +195,14 @@ static void send(const uint16_t *s, uint32_t n)
     for (uint32_t i = 0; i < n; i++, w++) { queue[w % QUEUE][0] = (int16_t)RT_BE(16, s[i * 2]); queue[w % QUEUE][1] = (int16_t)RT_BE(16, s[i * 2 + 1]); }
     STORE(in, w);
 }
+void audio_stop(void)
+{
+    if (!LOAD(in)) return;                 /* they were never opened */
+    STORE(silence, 1);
+    for (int i = 0; i < 600 && LOAD(silence) != 2; i++) (void)xsdk_thread_sleep(1);
+}
 #else
+void audio_stop(void) {}
 static void send(const uint16_t *s, uint32_t n)
 {
     enum { MOST = 60 * 32000 };

@@ -18,3 +18,4 @@ void dev_copy_texture(GpuTexture *t, uint32_t rows) { (void)t; (void)rows; }
 void dev_draw(const GpuDraw *d) { (void)d; }
 void dev_copy(GpuTexture *t, int x, int y, int w, int h) { (void)t; (void)x; (void)y; (void)w; (void)h; }
 void dev_present(uint32_t c, float d, int a, int z) { (void)c; (void)d; (void)a; (void)z; }
+void dev_report(void) {}

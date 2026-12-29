@@ -91,7 +91,7 @@ int rt_trap_step(uint8_t *context, uint32_t w, uint32_t code)
 }
 
 #ifdef MHTRI360_XENON
-#include "ppc_rt.h"
+#include "gx.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <xsdk/kernel.h>
@@ -156,7 +156,7 @@ static int32_t handler(uint32_t *both)
         if (!on) xsdk_log_write("[trap] code %08X: the title can't go on, and ends", (unsigned)code);
         __atomic_store_n(&taken, 0, __ATOMIC_RELEASE);
     }
-    if (!on) { XamLoaderTerminateTitle(); return 0; }
+    if (!on) { (void)gpu_stop(2000); XamLoaderTerminateTitle(); return 0; } /* no command is to be half written then: see rt_watch.c */
     put(context + 8, pc + 4, 4);
     return -1;
 }

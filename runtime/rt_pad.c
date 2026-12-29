@@ -114,7 +114,7 @@ void rt_pad_tick(void) /* from the poll: what the Bluetooth interrupts did */
         if (++pad.latest >= (int32_t)pad.ring_count) pad.latest = 0;
         copy_sample(pad.ring + (uint32_t)pad.latest * element(pad.format));
     }
-    rt_call_back(pad.sampling_cb[0], 0, 0);
+    if (!rt_call_waits(pad.sampling_cb[0])) rt_call_back(pad.sampling_cb[0], 0, 0); /* late, one is enough: it reads the newest */
 }
 
 static int32_t status(uint32_t chan) { return chan == 0 && pad.connected ? 0 : NO_PAD; }
@@ -189,10 +189,7 @@ void hle_WPADControlMotor(Ctx *c)
     int on = c->r[4] != 0;
     if (status(c->r[3]) || (on && pad.motor_off) || on == pad.motor) return;
     pad.motor = on;
-#ifdef MHTRI360_XENON
-    const INPUT_VIBRATION v = {on ? 40000 : 0, on ? 30000 : 0};
-    XamInputSetState(0, 0, &v);
-#endif
+    __atomic_store_n(&rt_motor, on, __ATOMIC_RELEASE); /* rt_watch.c tells the pad: here the game would wait for it */
 }
 void hle_WPADEnableMotor(Ctx *c) { pad.motor_off = !c->r[3]; }
 void hle_WPADIsMotorEnabled(Ctx *c) { result(c, !pad.motor_off); }

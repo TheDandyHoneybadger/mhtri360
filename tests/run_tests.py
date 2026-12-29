@@ -605,7 +605,7 @@ def make_disc(d: Path, rng: random.Random) -> int:
 
 def test_system(d: Path, rng: random.Random) -> None:
     make_dol(d, "-O2", "os_guest.c")
-    gen, src = d / "os", [ROOT / "runtime" / f"{n}.c" for n in ("rt_os", "rt_trap", "rt_ios", "rt_pad", "game", "g3d", "main")]
+    gen, src = d / "os", [ROOT / "runtime" / f"{n}.c" for n in ("rt_os", "rt_trap", "rt_ios", "rt_pad", "rt_watch", "game", "g3d", "main")]
     run(sys.executable, ROOT / "recomp/recomp.py", "--dol", d / "guest.dol", "--symbols", d / "symbols.txt", "--out", gen,
         "--replace", ROOT / "config/replace.txt", "--allow-missing")
     for host, (cc, emu) in HOSTS.items():
@@ -742,6 +742,13 @@ def test_sound(d: Path) -> None:
         if got != "3207 voices, 554A7449":
             raise SystemExit(f"sound on {host}: {got}")
         print(f"sound ({host}): {got}, as the mixer it was ported from")
+        exe = d / f"pace_{host}"
+        run(*cc, "-std=gnu17", *WARN, "-Wno-unused-function", "-o", exe, ROOT / "tests/pace_test.c")
+        print(f"sound's pace ({host}):", run(*emu, exe).strip())
+        if host == "x86":
+            run(*cc, "-std=gnu17", *WARN, "-o", d / "watch", ROOT / "tests/watch_test.c", "-lpthread")
+            run(d / "watch")
+            print("watch: ends a game that stopped, and leaves one that goes on")
         for flags in ([], ["-maltivec", "-mabi=altivec"]) if host == "ppc" else ([],):
             exe = d / f"reverb_{host}{len(flags)}"
             run(*cc, "-std=gnu17", "-ffp-contract=off", *WARN, "-O3", *flags, "-Wno-psabi", "-o", exe, ROOT / "tests/reverb_test.c",

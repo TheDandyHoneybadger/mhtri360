@@ -16,3 +16,4 @@ void audio_effects_done(void);                     /* waits until it has nothing
 int audio_mixed(void);                             /* the last list is done: what it wrote may be read */
 void audio_play(uint32_t samples, uint32_t bytes); /* right and left in turn, 16 bits, 32 kHz: the output's DMA */
 void audio_report(void);
+void audio_stop(void);                             /* the title ends: nothing goes to the speakers after this */

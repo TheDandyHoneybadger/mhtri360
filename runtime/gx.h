@@ -63,6 +63,13 @@ uint32_t gpu_failures(void);                        /* shaders that couldn't be 
 extern volatile uint32_t gpu_textures_refused;      /* there was no room for them */
 extern volatile uint32_t gpu_texture_pages;         /* of 4 KB, in use */
 extern int gpu_direct;
+/* For rt_watch.c. The commands done so far and the pictures shown; whether more are waiting */
+int gpu_steps(uint32_t *steps, uint32_t *shown);
+extern volatile uint32_t gpu_late;                  /* waits of a second for the GPU, one after another, that were in vain */
+extern volatile int gpu_emulated;                   /* an emulator: its GPU may well be late, making its own shaders */
+extern volatile int gpu_stopping;                   /* the GPU's thread is to leave whatever it waits for */
+int gpu_stop(uint32_t ms);                          /* no command goes to the GPU after this, unless it returns 0 */
+void gpu_report(void);                              /* what the GPU was doing */
 
 /* What each GPU does. The structures are the queue's to make, all zeroes; one that couldn't be filled draws nothing */
 extern const uint32_t dev_texture_bytes, dev_program_bytes;
@@ -79,6 +86,7 @@ void dev_copy_texture(GpuTexture *t, uint32_t rows);
 void dev_draw(const GpuDraw *d);
 void dev_copy(GpuTexture *to, int x, int y, int width, int height);
 void dev_present(uint32_t clear_argb, float clear_depth, int clear_color, int clear_z);
+void dev_report(void);
 
 /* ---- shaders from the Wii's state ----
  * Equal keys give equal shaders; whoever fills one starts from zeroes and leaves what doesn't matter at zero. */

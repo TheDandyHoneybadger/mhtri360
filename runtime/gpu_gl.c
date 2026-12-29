@@ -204,3 +204,4 @@ void dev_present(uint32_t argb, float clear_depth, int clear_color, int clear_z)
     GLenum e = glGetError();
     if (e) { static int said; if (said++ < 5) rt_log("[gpu] OpenGL error %04X\n", e); }
 }
+void dev_report(void) {}

@@ -31,7 +31,7 @@ static void add_extent(uint64_t off, uint32_t size, const char *path)
         extents = realloc(extents, extent_room * sizeof *extents);
     }
     char *copy = malloc(strlen(path) + 1);
-    if (!extents || !copy) { rt_log("[fault] no memory for the disc's file list\n"); exit(72); }
+    if (!extents || !copy) { rt_log("[fault] no memory for the disc's file list\n"); rt_end(72); }
     extents[extent_count++] = (Extent){off, size, strcpy(copy, path)};
 }
 static int by_offset(const void *a, const void *b)
@@ -579,6 +579,7 @@ static void wait_for_jobs(uint32_t upto) { for (uint32_t since = 0; (int32_t)(LO
 static void files_settled(void) { wait_for_jobs(file_jobs); } /* before anything else is done with the NAND */
 
 int rt_ios_busy(void) { return jobs_told != jobs_in; }
+int rt_files_busy(void) { return LOAD(jobs_done) != LOAD(jobs_in); }
 void rt_ios_tick(void)
 {
     for (; jobs_told != LOAD(jobs_done); jobs_told++)

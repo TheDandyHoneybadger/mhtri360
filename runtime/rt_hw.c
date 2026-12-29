@@ -91,6 +91,7 @@ static uint32_t mail_hi;
 static int dsp_running, dsp_expect; /* mails still to come of a sequence; negative: a task switch */
 static uint32_t dsp_last;
 static uint64_t next_ai;
+static uint64_t list_out;           /* when a command list was sent, while the game hasn't heard that it is done; else 0 */
 
 static void dsp_send(uint32_t mail, uint32_t delay_us)
 {
@@ -105,6 +106,13 @@ static int dsp_ready(void)
         && (mails[mail_head % MAILS].mail != 0xDCD10002u || audio_mixed()); /* "the list is done" waits for the mixer */
 }
 
+static uint32_t take_mail(void)
+{
+    uint32_t mail = mails[mail_head++ % MAILS].mail;
+    if (mail == 0xDCD10002u) list_out = 0;
+    return mail;
+}
+
 static void dsp_receive(uint32_t mail)
 {
     uint32_t before = dsp_last;
@@ -114,7 +122,7 @@ static void dsp_receive(uint32_t mail)
         return;
     }
     if (before == 0x80F3D001u) { dsp_running = 1; dsp_send(0xDCD10000u, 20); }             /* the first task starts */
-    else if ((before & 0xFFFF0000u) == 0xBABE0000u) { audio_mix(mail, before & 0xFFFF); dsp_send(0xDCD10002u, 200); dsp_last = 0; }
+    else if ((before & 0xFFFF0000u) == 0xBABE0000u) { audio_mix(mail, before & 0xFFFF); dsp_send(0xDCD10002u, 200); dsp_last = 0; list_out = rt_time_base(); }
     else if (mail == 0xCDD10001u) dsp_expect = -10;
     else if (mail == 0xCDD10002u) dsp_running = 0;
 }
@@ -127,6 +135,11 @@ int rt_dsp_due(void)
     return 1;
 }
 
+/* The output takes a block of sound every 3 ms, and as it begins the game has the next one mixed. A Wii is never late
+ * for that. Here the game's thread may be, by some 20 ms in a scene with much to do, and then the blocks it owes are taken
+ * one right after another. They must not go before the list for the next one is done: the game's library would leave a
+ * mix out and the block before be heard again, which sounds like a tremor. The speakers' queue bridges the time. */
+enum { OWED = 32, PATIENCE = TB_HZ / 25 }; /* blocks to catch up with; and how long to wait for a list, should one get lost */
 int rt_ai_due(void)
 {
     uint32_t len = get(0, AI_LEN, 2);
@@ -134,7 +147,8 @@ int rt_ai_due(void)
     if (!(len & 0x8000) || !period) { next_ai = 0; return 0; }
     if (!next_ai) next_ai = now;
     if (now < next_ai || !(get(0, DSP_CSR, 2) & 0x10)) return 0;
-    next_ai = now - next_ai > 4 * period ? now + period : next_ai + period;
+    if (list_out && now - list_out < PATIENCE) return 0;
+    next_ai = now - next_ai > OWED * period ? now + period : next_ai + period;
     put(0, DSP_CSR, get(0, DSP_CSR, 2) | 0x08, 2);
     audio_play(get(0, AI_ADDR, 4), (len & 0x7FFF) * 32); /* the block that starts now; the interrupt asks for the next one */
     return 1;
@@ -178,11 +192,11 @@ uint64_t rt_io_read(uint32_t addr, int size)
     if (!bank && off == 0x5004) {                                       /* a mail from the DSP, or its greeting */
         uint32_t mail = dsp_ready() ? mails[mail_head % MAILS].mail : dsp_running ? 0 : 0x8071FEEDu;
         if (size == 2) return mail >> 16;
-        if (dsp_ready()) mail_head++;
+        if (dsp_ready()) (void)take_mail();
         return mail;
     }
     if (!bank && off == 0x5006) {                                       /* reading the low half takes it */
-        if (dsp_ready()) return mails[mail_head++ % MAILS].mail & 0xFFFF;
+        if (dsp_ready()) return take_mail() & 0xFFFF;
         return dsp_running ? 0 : 0xFEED;
     }
     if (!bank && off == 0x0000 && size == 2) return get(bank, off, 2) | 0x0C; /* the command processor is idle, its FIFO read */
@@ -204,7 +218,7 @@ void rt_io_write(uint32_t addr, uint64_t v, int size)
         return;
     }
     if (!bank && off == 0x5002) { dsp_receive(mail_hi << 16 | (uint32_t)v); return; }
-    if (!bank && off == DSP_CSR && (v & 1)) { dsp_running = dsp_expect = 0; mail_head = mail_tail; }
+    if (!bank && off == DSP_CSR && (v & 1)) { dsp_running = dsp_expect = list_out = 0; mail_head = mail_tail; }
     if (!bank && off == DSP_CSR) /* DSP control: writing 1 clears an interrupt; reset ends at once */
         v = (v & ~0xA9ull & 0xFFFF) | (get(0, off, 2) & ~v & 0xA8);
     if (bank && off >= 0x6800 && off < 0x683C && (off - 0x6800) % 0x14 == 0x0C) v &= ~1ull; /* EXI transfers end at once */

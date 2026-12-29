@@ -33,6 +33,10 @@ static volatile uint32_t *memory;
 static uint32_t block, block_at, fence[BLOCKS];
 static volatile int ready[BLOCKS];
 static volatile uint32_t failures;
+volatile uint32_t gpu_late;
+volatile int gpu_stopping, gpu_emulated;
+static volatile int stopped;
+static volatile uint32_t doing;              /* the command that the GPU's thread is at */
 GpuTimes gpu_spent;
 
 static uint32_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint32_t)((uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000); }
@@ -60,7 +64,8 @@ static void execute(const Command *c)
         const GpuDraw *d = (const GpuDraw *)more;
         if (d->wait && (int32_t)(LOAD(*d->wait) - d->wait_for) < 0) {
             uint32_t from = now_us(), since = 0;
-            while ((int32_t)(LOAD(*d->wait) - d->wait_for) < 0) rt_rest(&since);
+            while ((int32_t)(LOAD(*d->wait) - d->wait_for) < 0 && !LOAD(gpu_stopping)) rt_rest(&since);
+            if (LOAD(gpu_stopping)) break;
             gpu_spent.vertices += now_us() - from;
         }
         dev_draw(d);
@@ -87,6 +92,20 @@ static void execute(const Command *c)
     if (c->op >= TEXTURE && c->op <= COPY_TEXTURE) gpu_spent.making += now_us() - start;
 }
 
+/* Nothing may write commands any more, or the GPU's memory while the title is taken down */
+static _Noreturn void stop_here(void)
+{
+    STORE(stopped, 1);
+    for (;;) { struct timespec t = {1, 0}; nanosleep(&t, NULL); }
+}
+int gpu_stop(uint32_t ms)
+{
+    if (gpu_direct || LOAD(state) != 1) return 1;
+    STORE(gpu_stopping, 1);
+    for (uint32_t i = 0; i < ms && !LOAD(stopped); i++) { struct timespec t = {0, 1000000}; nanosleep(&t, NULL); }
+    return LOAD(stopped);
+}
+
 static void *thread(void *arg)
 {
     uint32_t rd = 0, from;
@@ -101,12 +120,17 @@ static void *thread(void *arg)
     for (;;) {
         uint32_t to = LOAD(shown);
         if (to == rd) {
-            for (uint32_t since = 0; LOAD(shown) == rd;) rt_rest(&since);
+            for (uint32_t since = 0; LOAD(shown) == rd;) {
+                if (LOAD(gpu_stopping)) stop_here();
+                rt_rest(&since);
+            }
             from = now_us();
             continue;
         }
         while (rd != to) {
             const Command *c = (const Command *)(const void *)(ring + (rd & (RING - 1)));
+            if (LOAD(gpu_stopping)) stop_here();
+            STORE(doing, c->op);
             execute(c);
             rd += c->bytes;
             STORE(done, rd);
@@ -274,3 +298,18 @@ void gpu_present(uint32_t clear_argb, float clear_depth, int clear_color, int cl
 
 void gpu_times(GpuTimes *t) { __sync_synchronize(); *t = gpu_spent; } /* each number is whole; between them a little may pass */
 uint32_t gpu_failures(void) { return LOAD(failures); }
+
+int gpu_steps(uint32_t *steps, uint32_t *shown_)
+{
+    *steps = LOAD(done);
+    *shown_ = LOAD(pictures);
+    return LOAD(state) == 1 && *steps != LOAD(shown);
+}
+void gpu_report(void)
+{
+    static const char *const names[] = {"nothing", "a texture", "a texture's texels", "a texture to free", "a program", "a texture for copies", "a draw", "a copy", "a picture to show", "the end of a block", "a block to wait for"};
+    uint32_t op = LOAD(doing);
+    rt_log("[gpu] picture %u of %u; %u of %u bytes of commands; at %s; %u s late\n", (unsigned)LOAD(pictures), (unsigned)pictures_sent, (unsigned)LOAD(done),
+           (unsigned)LOAD(shown), op < sizeof names / sizeof *names ? names[op] : "?", (unsigned)LOAD(gpu_late));
+    dev_report();
+}

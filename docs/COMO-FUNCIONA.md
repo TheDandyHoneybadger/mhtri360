@@ -60,6 +60,18 @@ Este documento é para quem quer mexer no código. Para só usar, basta o [READM
 - A biblioteca AX do jogo manda ao DSP uma lista de comandos a cada 3 ms. `runtime/ax_mix.c` a executa em outro
   núcleo, e `rt_audio.c` leva o resultado às caixas de som; se elas param de pedir som, abre-as de novo. O jogo só recebe o aviso do DSP quando a lista termina.
   O eco (`runtime/ax_reverb.c`) roda nesse mesmo núcleo, e não no tempo do jogo.
+- Em cenas pesadas o jogo se atrasa e depois pede vários blocos de som seguidos. `rt_hw.c` só começa um bloco quando a lista
+  do seguinte terminou; antes disso a biblioteca pulava uma mixagem e repetia o bloco anterior, o que soava como um tremor.
+
+## Quando algo para
+
+- A GPU do console lê os comandos da memória. Se o título termina enquanto outra thread ainda os escreve, ela executa lixo e
+  o console inteiro trava, até sair da tomada. Por isso todo fim passa por `rt_end`, em `runtime/rt_watch.c`, que antes
+  para as threads da GPU e do som.
+- A thread do vigia, no mesmo arquivo, encerra o jogo se ele passar 25 segundos parado ou 90 sem imagem. Se é a GPU que
+  para por 15 segundos, reinicia o console, porque os menus dele também precisam da GPU. Antes, escreve no log o que
+  estava sendo feito: as linhas `[watch]` e `[gpu]`, com os últimos desenhos.
+- A vibração do controle é pedida por essa thread, no máximo a cada 40 ms.
 
 ## O que o log conta
 
