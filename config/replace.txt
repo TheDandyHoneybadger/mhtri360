@@ -174,22 +174,6 @@ AXFXReverbStdExpFreeLines
 =PSMTXConcatArray rt_mtx_concat_array 4
 =PSMTXCopy rt_mtx_copy 2
 
-# what the player has done, for the achievements (runtime/achieve.c)
-lb_award_check_all
-quest_init__FUc
-@userdata_progress_flag_ck
-@userdata_flag_ck
-@userdata_box_item_ck
-@userdata_award_bit_ck
-@lb_unlock_cond_ck
-@monster_size_crown_get
-@monster_mark_ck
-@menu_row_table_get
-@str_tbl_33_get
-@ItemName__FUs
-@ai_npc_level_get
-@ai_skill_mask_get
-
 # the game's functions that the host calls
 @OSDisableScheduler
 @OSEnableScheduler
