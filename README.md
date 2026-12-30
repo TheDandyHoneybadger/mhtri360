@@ -71,7 +71,8 @@ envie arquivos do jogo.**
 
 ## Passo a passo
 
-1. Baixe o `mhtri360-….zip` da versão mais nova em [**Releases**](../../releases) e extraia.
+1. Baixe o `mhtri360-….zip` da versão mais nova em [**Releases**](../../releases), ou este repositório em **Code → Download
+   ZIP**, e extraia.
 2. Arraste o seu `.wbfs` em cima do **`mhtri360.bat`**.
    - Se ele pedir para reiniciar o PC, reinicie e arraste de novo.
    - Se pedir usuário e senha, crie os do Linux, digite `exit` e arraste de novo.
