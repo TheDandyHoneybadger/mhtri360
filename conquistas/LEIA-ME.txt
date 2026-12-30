@@ -1,0 +1,8 @@
+As conquistas do jogo estão em lista.txt, e os desenhos são feitos pelo próprio programa. Para usar os seus, coloque aqui e rode o mhtri360.bat de novo:
+
+- Imagens: 1.png, 2.png ... 57.png, com o número da conquista. Qualquer tamanho serve; saem com 64x64. A do jogo é titulo.png.
+- Nomes: um arquivo nomes.txt, com uma linha para cada uma que quiser trocar: número|nome|o que fazer. O nome tem até 32 letras e o texto até 100.
+
+O que for seu fica só no seu PC: o git ignora as imagens e o nomes.txt. Não publique imagens de outras pessoas sem a permissão delas.
+
+Não mude os números de lista.txt: é por eles que o Xbox sabe quais você já tem.

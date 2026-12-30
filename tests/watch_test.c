@@ -16,6 +16,7 @@ static volatile int told;
 void gpu_report(void) { told++; }
 void rt_state_report(void) {}
 int rt_files_busy(void) { return 0; }
+void achieve_step(uint32_t now, int drawing) { (void)now; (void)drawing; }
 
 /* Four seconds, a watch's 80, in which it stands still for a while: how often that was told of */
 static int run(int from, int to, int still_to_come)

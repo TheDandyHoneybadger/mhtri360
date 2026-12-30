@@ -72,6 +72,19 @@ Este documento é para quem quer mexer no código. Para só usar, basta o [READM
   Também espera o jogo acabar o trabalho dele para o bloco anterior, que ele faz com as interrupções ligadas; nesse meio-tempo o
   port não descansa a CPU (`rt_os.c`), senão o trabalho não acabaria a tempo.
 
+## Conquistas
+
+- `conquistas/lista.txt` tem o número, os pontos, o desenho, a regra e os textos de cada uma. `tools/conquistas.py` faz dela o
+  `conquistas.h`, com as regras, e o `conquistas.bin`, o banco XDBF em que o console procura nomes e imagens.
+- O banco é grande demais para o lugar onde o `elf2xex.py` do xsdk põe o nome do jogo. Então ele vai nos dados do programa, e
+  `tools/xex.py` só diz ao `.xex` onde ele está.
+- `runtime/achieve.c` não conta nada por conta própria: a cada dois segundos, depois que a vila aparece uma vez, pergunta ao save
+  com as funções do próprio jogo. As estrelas das missões e os números de cada uma vêm da lista que o jogo carrega; monstros e
+  códices são achados pelo nome. O log diz o que foi achado, em linhas `[awards]`.
+- Quem fala com o console é a thread do vigia. A pergunta é uma janela do próprio console, e o jogo só começa depois da resposta.
+  As conquistas vão por `XMsgStartIORequest` (aplicativo 0xFB, mensagem 0xB0008), sem parar o jogo.
+- O que cada passo da história significa foi lido no código do decomp, e não conferido com um save de verdade.
+
 ## Quando algo para
 
 - A GPU do console lê os comandos da memória. Se o título termina enquanto outra thread ainda os escreve, ela executa lixo e

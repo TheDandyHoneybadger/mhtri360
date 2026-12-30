@@ -47,5 +47,10 @@ _Noreturn void rt_end(int status);                      /* ends the title, and l
 void rt_watch_start(void);
 extern volatile int rt_motor;                           /* the pad's motors, for the watch's thread */
 
+/* achieve.c */
+void achieve_frame(Ctx *c);                             /* once a picture, on the game's own thread */
+void achieve_step(uint32_t now_ms, int drawing);        /* on the watch's: the console's part */
+int achieve_undecided(void);                            /* the player hasn't said yet whether they want them */
+
 /* rt_pad.c */
 void rt_pad_tick(void);

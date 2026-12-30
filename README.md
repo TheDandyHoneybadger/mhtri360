@@ -43,15 +43,16 @@ Tudo acontece no seu PC, com um `.bat`.
 | Som e vídeos | funciona |
 | Saves | funciona, em uma pasta ao lado do jogo |
 | Controle do Xbox 360, com os ícones dele na tela | funciona; Y, LT e RT ainda aparecem com o desenho do Wii |
+| Conquistas no perfil do Xbox, para quem quiser | 57; testadas no Xenia com um save simulado, ainda não no console |
 | Jogo em rede | não funciona |
 | Som do alto-falante do Wii Remote | não funciona |
 
 ### O que já se sabe
 
-A versão atual é a **v34 beta**. As mudanças mais recentes estão em [Releases](../../releases).
+A versão atual é a **v35 beta**. As mudanças mais recentes estão em [Releases](../../releases).
 
 - **O jogo não foi testado do começo ao fim.** Foram testados os menus, a criação do personagem, a vila e algumas caçadas.
-- **No Xbox 360, a v34 ainda não foi testada.** A última testada nele foi a v28, e ela travou o console inteiro uma vez,
+- **No Xbox 360, nada desde a v29 foi testado.** A última testada nele foi a v28, e ela travou o console inteiro uma vez,
   durante uma caçada: foi preciso tirar da tomada. As causas possíveis que apareceram no código foram corrigidas na v31, mas não
   há confirmação de que era uma delas. A v34 rodou no Xenia, em cenas pesadas, sem erros no log.
 - **Se a GPU do console parar, a imagem fica parada.** O port não reinicia o console sozinho.
@@ -96,6 +97,7 @@ os seus saves.**
 | --- | --- |
 | `nand` | os seus saves; guarde uma cópia |
 | `shaders.bin` | os shaders já compilados, para não parar de novo nas próximas vezes; pode ser apagado |
+| `conquistas.txt` | a sua resposta sobre as conquistas; apague para o jogo perguntar de novo |
 | `default.log` | o que aconteceu na última vez que o jogo foi aberto |
 
 ## Controles
@@ -125,6 +127,20 @@ O jogo começa no *Classic Style 1*, o do manual. Os outros estilos continuam na
 Em listas como a do Armory, o jogo mostra "Pointer": segure o analógico esquerdo apertado, mova o ponteiro com o direito (ou
 com o direcional) e escolha com B. No Wii isso era o B do Wii Remote. O aviso da correia do Wii Remote, ao abrir o jogo, é
 pulado, e a conferência do save ("Wii System Memory") é feita sem a sua janela, que só aparece se houver um erro.
+
+## Conquistas
+
+São 57, com 1000 G ao todo: as missões da vila, os prêmios do Guild Card, as coroas dos monstros e outras. Quem já tem um save
+recebe na vila as que já ganhou.
+
+> ⚠️ **Risco de banimento.** Um jogo que não é oficial aparece no seu perfil. Se esse perfil ou esse console entrar na Xbox
+> Live, isso pode causar um banimento. Na dúvida, escolha "Sem conquistas" ou use um perfil local.
+
+Ao abrir, o jogo pergunta se você quer conquistas no perfil que está conectado, e a escolha fica guardada para esse perfil.
+Vale para perfis locais e da Live. Sem a sua confirmação, nada é gravado no perfil. Sem nenhum perfil conectado, o jogo não
+pergunta e não há conquistas. Para mudar de ideia, apague o `conquistas.txt` da pasta do jogo.
+
+Para usar as suas próprias imagens e nomes, veja [`conquistas/LEIA-ME.txt`](conquistas/LEIA-ME.txt).
 
 ## Opções
 
@@ -161,6 +177,7 @@ PC e guarda o log na pasta `diagnostico`. As imagens e o som dessa pasta são do
 | `recomp/` | o recompilador, em Python: do programa do Wii para C |
 | `runtime/` | o que substitui o hardware do Wii: gráficos, som, controle, disco e saves |
 | `config/` | as funções do jogo que são trocadas por versões novas |
+| `conquistas/` | a lista das conquistas |
 | `tests/` | os testes, que não precisam do jogo |
 | `tools/` | a construção e o diagnóstico |
 

@@ -13,12 +13,23 @@ if(NOT GAME)
 	message(FATAL_ERROR "no generated code in ${GEN}: run recomp/recomp.py first")
 endif()
 add_executable(mhtri360 ${GAME} runtime/main.c runtime/rt_core.c runtime/rt_hw.c runtime/rt_ios.c runtime/rt_os.c
-	runtime/rt_pad.c runtime/rt_audio.c runtime/ax_mix.c runtime/ax_reverb.c runtime/rt_math.c runtime/g3d.c runtime/rt_trap.c runtime/rt_watch.c runtime/thp.c runtime/game.c runtime/gx_fifo.c runtime/gx_shader.c runtime/gx_texture.c runtime/gx_record.c runtime/gx_icon.c runtime/gpu_queue.c)
+	runtime/rt_pad.c runtime/rt_audio.c runtime/ax_mix.c runtime/ax_reverb.c runtime/rt_math.c runtime/g3d.c runtime/rt_trap.c runtime/rt_watch.c runtime/thp.c runtime/game.c runtime/achieve.c runtime/gx_fifo.c runtime/gx_shader.c runtime/gx_texture.c runtime/gx_record.c runtime/gx_icon.c runtime/gpu_queue.c)
 target_include_directories(mhtri360 PRIVATE runtime "${GEN}")
 set(ICONS "" CACHE PATH "Where tools/icones.py wrote icones.h, if it did")
 if(ICONS)
 	set_source_files_properties(runtime/gx_icon.c PROPERTIES COMPILE_DEFINITIONS MHTRI360_ICONS INCLUDE_DIRECTORIES "${ICONS}")
 endif()
+# The achievements: the rules for the game, and what the console reads from the .xex
+set(TITLE_ID 4D485452) # an ID of its own, "MHTR", as xsdk's titles share one
+set(TITLE "Monster Hunter Tri")
+set(AWARDS "${CMAKE_BINARY_DIR}/conquistas")
+file(GLOB AWARDS_FROM CONFIGURE_DEPENDS conquistas/*)
+add_custom_command(OUTPUT "${AWARDS}/conquistas.h" "${AWARDS}/conquistas.bin"
+	COMMAND python3 "${CMAKE_SOURCE_DIR}/tools/conquistas.py" "${CMAKE_SOURCE_DIR}/conquistas" ${TITLE_ID} "${TITLE}" "${AWARDS}"
+	DEPENDS ${AWARDS_FROM} tools/conquistas.py tools/icones.py VERBATIM)
+target_sources(mhtri360 PRIVATE "${AWARDS}/conquistas.h")
+set_source_files_properties(runtime/achieve.c PROPERTIES INCLUDE_DIRECTORIES "${AWARDS}"
+	COMPILE_DEFINITIONS "ACHIEVE_DATABASE=\"${AWARDS}/conquistas.bin\"" OBJECT_DEPENDS "${AWARDS}/conquistas.h;${AWARDS}/conquistas.bin")
 set_target_properties(mhtri360 PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
 # The guest's arithmetic is written out as it was: no fusing of what the game kept apart
 target_compile_options(mhtri360 PRIVATE -ffp-contract=off -Wall -Wno-unused-label)
@@ -40,7 +51,13 @@ if(XSDK)
 	execute_process(COMMAND "${CMAKE_C_COMPILER}" -print-prog-name=cc1 OUTPUT_VARIABLE REAL_CC1 OUTPUT_STRIP_TRAILING_WHITESPACE)
 	configure_file(tools/cc1.sh.in "${AS_DIR}/cc1" @ONLY NEWLINE_STYLE UNIX FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
 	target_compile_options(mhtri360 PRIVATE "-B${AS_DIR}/")
-	xsdk_add_xex(mhtri360 NAME "Monster Hunter Tri" TITLE_ID 0x4D485452) # an ID of its own, "MHTR", as xsdk's titles share one
+	# As xsdk_add_xex does it, with the achievements' database for the title's name
+	set_property(TARGET mhtri360 APPEND PROPERTY LINK_DEPENDS "${XSDK_ROOT}/build/libxsdk.a" "${XSDK_ROOT}/src/xsdk.ld" "${CMAKE_SOURCE_DIR}/tools/xex.py")
+	add_custom_command(TARGET mhtri360 POST_BUILD
+		COMMAND sh -c "'${CMAKE_OBJDUMP}' -d '$<TARGET_FILE:mhtri360>' | python3 '${XSDK_ROOT}/tools/xenia_scan.py'"
+		COMMAND python3 "${CMAKE_SOURCE_DIR}/tools/xex.py" "${XSDK_ROOT}" "${AWARDS}/conquistas.bin" --title-id ${TITLE_ID} --title-name "${TITLE}"
+			"$<TARGET_FILE:mhtri360>" "$<TARGET_FILE_DIR:mhtri360>/mhtri360.xex"
+		VERBATIM)
 else()
 	if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
 		set_source_files_properties(runtime/gx_fifo.c PROPERTIES COMPILE_OPTIONS "-mssse3;-Wno-psabi") # vectors' bytes moved at once

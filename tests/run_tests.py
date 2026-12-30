@@ -608,7 +608,8 @@ def make_disc(d: Path, rng: random.Random) -> int:
 
 def test_system(d: Path, rng: random.Random) -> None:
     make_dol(d, "-O2", "os_guest.c")
-    gen, src = d / "os", [ROOT / "runtime" / f"{n}.c" for n in ("rt_os", "rt_trap", "rt_ios", "rt_pad", "rt_watch", "game", "g3d", "main")]
+    gen, src = d / "os", [ROOT / "runtime" / f"{n}.c" for n in ("rt_os", "rt_trap", "rt_ios", "rt_pad", "rt_watch", "game", "achieve", "g3d", "main")]
+    awards = make_awards(d)
     run(sys.executable, ROOT / "recomp/recomp.py", "--dol", d / "guest.dol", "--symbols", d / "symbols.txt", "--out", gen,
         "--replace", ROOT / "config/replace.txt", "--allow-missing")
     for host, (cc, emu) in HOSTS.items():
@@ -616,7 +617,7 @@ def test_system(d: Path, rng: random.Random) -> None:
         want = OS_WANT.format(a=worker(1), b=worker(2), sum=make_disc(disc, rng))
         (disc / "image.bin").write_bytes((gen / "image.bin").read_bytes())
         exe = d / f"os_{host}"
-        link = [*cc, *WARN, f"-I{gen}", "-Wl,--wrap=rename", "-o", exe, *gen.glob("*.c"), *src, ROOT / "tests/fatx.c"]
+        link = [*cc, *WARN, f"-I{gen}", f"-I{awards}", "-Wl,--wrap=rename", "-o", exe, *gen.glob("*.c"), *src, ROOT / "tests/fatx.c"]
         gl = host == "x86" and have_opengl(d)
         if gl:
             run(*link, *CORE[:-1], ROOT / "runtime/gpu_gl.c", "-lEGL", "-lGL", "-lpthread", "-lm")
@@ -752,6 +753,10 @@ def test_sound(d: Path) -> None:
             run(*cc, "-std=gnu17", *WARN, "-o", d / "watch", ROOT / "tests/watch_test.c", "-lpthread")
             run(d / "watch")
             print("watch: tells of a game that has stopped, and ends none")
+            awards = make_awards(d)
+            check_database((awards / "conquistas.bin").read_bytes())
+            run(*cc, "-std=gnu17", *WARN, f"-I{awards}", "-o", d / "achieve", ROOT / "tests/achieve_test.c")
+            print("achievements:", run(d / "achieve").strip())
         for flags in ([], ["-maltivec", "-mabi=altivec"]) if host == "ppc" else ([],):
             exe = d / f"reverb_{host}{len(flags)}"
             run(*cc, "-std=gnu17", "-ffp-contract=off", *WARN, "-O3", *flags, "-Wno-psabi", "-o", exe, ROOT / "tests/reverb_test.c",
@@ -760,6 +765,45 @@ def test_sound(d: Path) -> None:
             exe = d / f"g3d_{host}{len(flags)}"
             run(*cc, "-std=gnu17", "-ffp-contract=off", *WARN, *flags, "-Wno-psabi", "-o", exe, ROOT / "tests/g3d_test.c", ROOT / "runtime/g3d.c", "-lm")
             print(f"models ({host}{', vectors' if flags else ''}):", run(*emu, exe).strip() + ",", run(*emu, exe, "1").strip())
+
+
+def make_awards(d: Path) -> Path:
+    shutil.copytree(ROOT / "conquistas", d / "conquistas", ignore=shutil.ignore_patterns("*.png", "nomes.txt"), dirs_exist_ok=True) # not someone's own
+    run(sys.executable, ROOT / "tools/conquistas.py", d / "conquistas", "4D485452", "Monster Hunter Tri", d / "conquistas")
+    return d / "conquistas"
+
+
+def check_database(b: bytes) -> None:
+    """The achievements' database, read as Xenia does (its xdbf_io.cc and spa_info.cc)"""
+    magic, version, entries, used, frees, _ = struct.unpack_from(">4s5I", b)
+    content = 24 + 18 * entries + 8 * frees
+    parts, order = {}, []
+    for i in range(used):
+        section, number, at, size = struct.unpack_from(">HQII", b, 24 + 18 * i)
+        parts[section, number] = b[content + at:content + at + size]
+        assert len(parts[section, number]) == size
+        order.append((section, number))
+    assert magic == b"XDBF" and version == 0x10000 and order == sorted(order) and struct.unpack_from(">I", b, 24 + 18 * entries)[0] == len(b) - content
+    strings = {}
+    for language in (1, 9):
+        t = parts[3, language]
+        _, _, size, n = struct.unpack_from(">4sIIH", t)
+        at, table = 14, {}
+        for _ in range(n):
+            k, length = struct.unpack_from(">HH", t, at)
+            table[k] = t[at + 4:at + 4 + length].decode()
+            at += 4 + length
+        assert at == len(t) == size + 12
+        strings[language] = table
+    t = parts[1, int.from_bytes(b"XACH", "big")]
+    n, total = struct.unpack_from(">H", t, 12)[0], 0
+    assert n == 57 and len(t) == 14 + 36 * n
+    for i in range(n):
+        number, name, done, undone, image, score, _, flags = struct.unpack_from(">HHHHIHHI", t, 14 + 36 * i)
+        assert number == i + 1 and flags & 7 and parts[2, image][:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack_from(">II", parts[2, image], 16) == (64, 64)
+        assert all(s[name] and s[done] and s[undone] and len(s[name]) <= 32 and len(s[done]) <= 100 for s in strings.values())
+        total += score
+    assert total == 1000 and strings[1][0x8000] == "Monster Hunter Tri" and (2, 0x8000) in parts
 
 
 def make_movie_frame(rng: random.Random, w: int, h: int, restart: int) -> tuple[bytes, list[bytes]]:

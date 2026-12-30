@@ -92,6 +92,7 @@ static void *watch(void *arg)
         int on = LOAD(rt_motor) && !told;    /* they aren't to go on in a game that stands still */
         if (on != motor && now - moved >= MOTOR_MS) { motors(on); motor = on; moved = now; }
         (void)gpu_steps(&steps, &pictures);
+        achieve_step(now, pictures > 0);
         if (rt_retraces != retraces || !pictures || now - before > 2000) { /* the last: all of it stood still, as under a debugger */
             if (told) rt_log("[watch] the game goes on\n");
             retraces = rt_retraces;

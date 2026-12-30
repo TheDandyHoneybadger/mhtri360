@@ -27,7 +27,14 @@ void guest_GXInvalidateTexAll(Ctx *c);
 /* ---- what takes the game's time ----
  * The parts of its picture, so that the log can tell them apart. */
 #define STAGE(name, stage) void orig_##name(Ctx *c); void hle_##name(Ctx *c) { int was = rt_stage(stage); orig_##name(c); (void)rt_stage(was); }
-STAGE(task_slot_table_run, STAGE_LOGIC)
+void orig_task_slot_table_run(Ctx *c);
+void hle_task_slot_table_run(Ctx *c)
+{
+    int was = rt_stage(STAGE_LOGIC);
+    orig_task_slot_table_run(c);
+    achieve_frame(c);
+    (void)rt_stage(was);
+}
 STAGE(frame_draw, STAGE_DRAW)
 STAGE(G3dProcCalcWorld__Q34nw4r3g3d12ScnMdlSimpleFUlPCQ34nw4r4math5MTX34, STAGE_WORLD)
 STAGE(G3dProcCalcMat__Q34nw4r3g3d12ScnMdlSimpleFUlPv, STAGE_MATERIAL)
@@ -110,6 +117,7 @@ static int quiet;
 static int save_check(uint32_t task) { uint32_t part = rt_r8(task + PART); return rt_r8(task + STEP) == 5 && part < 6 && part != 2; }
 void hle_strap_task(Ctx *c)
 {
+    if (achieve_undecided()) return;         /* the console is asking the player about them: the game begins after that */
     uint32_t task = c->r[3], step = rt_r8(task + STEP), since = 0;
     if (step == 2 || step == 3) { rt_w8(task + STEP, 4); rt_w16(task + WAIT, 20); }
     if (!save_check(task)) { orig_strap_task(c); return; }
