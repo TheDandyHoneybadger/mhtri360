@@ -2,6 +2,13 @@
 
 **Monster Hunter Tri, do Wii, rodando no Xbox 360 (RGH/JTAG), a partir do seu próprio disco.**
 
+> ### ⚠️ Versão beta
+>
+> O port ainda está em testes. Dá para jogar, mas espere erros visuais e de som, e travamentos em partes que ninguém testou.
+> **Guarde uma cópia da pasta `nand`, onde ficam os saves**, e veja [o que já se sabe](#o-que-já-se-sabe) antes de começar.
+>
+> **[Baixar a versão mais nova](../../releases)**
+
 > ### 🤖 Este projeto foi feito com inteligência artificial
 >
 > **Todo o código escrito para este projeto, os testes e a documentação (inclusive este texto) foram gerados por IA**: o
@@ -39,20 +46,20 @@ Tudo acontece no seu PC, com um `.bat`.
 | Jogo em rede | não funciona |
 | Som do alto-falante do Wii Remote | não funciona |
 
-A versão atual é a **v34**. Ela corrige chiados e estalos no som quando muita coisa toca ao mesmo tempo, como em combate: blocos
-de som se perdiam e o anterior tocava de novo. Isso foi conferido em teste, mas ainda não no jogo.
+### O que já se sabe
 
-A v33 corrigiu partes de um personagem que saíam do lugar, como o antebraço do caçador esticado em pontas. Isso foi conferido em
-cenas de teste.
+A versão atual é a **v34 beta**. As mudanças mais recentes estão em [Releases](../../releases).
 
-A v32 corrigiu o contorno escuro de folhas, cabelo e barras de roupa, e plantas que ao longe viravam
-pontinhos soltos. Isso foi conferido em cenas de teste no Xenia, mas ainda não no jogo.
+- **O jogo não foi testado do começo ao fim.** Foram testados os menus, a criação do personagem, a vila e algumas caçadas.
+- **No Xbox 360, a v34 ainda não foi testada.** A última testada nele foi a v28, e ela travou o console inteiro uma vez,
+  durante uma caçada: foi preciso tirar da tomada. As causas possíveis que apareceram no código foram corrigidas na v31, mas não
+  há confirmação de que era uma delas. A v34 rodou no Xenia, em cenas pesadas, sem erros no log.
+- **Se a GPU do console parar, a imagem fica parada.** O port não reinicia o console sozinho.
+- **O som pode falhar por um instante** em carregamentos e trocas de cena.
+- **Não há jogo em rede**, e só a versão americana do disco funciona.
 
-A v31 tratou de um travamento do console inteiro durante uma caçada na v28. A causa exata não foi confirmada: foram corrigidas
-as que apareceram no código. Uma caçada na v31 rodou no Xenia sem erros; no Xbox 360 falta testar. Um pedido errado do jogo é
-deixado de lado, e ele continua. O port não reinicia o console nem a GPU: se a GPU parar mesmo assim, a imagem fica parada.
-
-O jogo não foi testado do começo ao fim: pode haver travamentos e erros visuais mais adiante.
+Achou um erro? Abra uma [issue](../../issues) com a versão, onde aconteceu, se foi no Xbox 360 ou no Xenia, e o `default.log`. **Não
+envie arquivos do jogo.**
 
 ## O que você precisa
 
@@ -64,7 +71,7 @@ O jogo não foi testado do começo ao fim: pode haver travamentos e erros visuai
 
 ## Passo a passo
 
-1. Baixe este repositório (**Code → Download ZIP**) e extraia.
+1. Baixe o `mhtri360-….zip` da versão mais nova em [**Releases**](../../releases) e extraia.
 2. Arraste o seu `.wbfs` em cima do **`mhtri360.bat`**.
    - Se ele pedir para reiniciar o PC, reinicie e arraste de novo.
    - Se pedir usuário e senha, crie os do Linux, digite `exit` e arraste de novo.
